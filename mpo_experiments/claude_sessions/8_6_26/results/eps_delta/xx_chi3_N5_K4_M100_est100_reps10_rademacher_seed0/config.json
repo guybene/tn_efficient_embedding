@@ -1,0 +1,38 @@
+{
+  "dist": "rademacher",
+  "seed": 0,
+  "sites": 5,
+  "K": 4,
+  "chi_max": 3,
+  "M": 100,
+  "estimates": 100,
+  "reps": 10,
+  "sweeps": [
+    "eps",
+    "delta"
+  ],
+  "inv_delta_list": [
+    2,
+    4,
+    8,
+    16,
+    32
+  ],
+  "inv_eps": 10,
+  "inv_eps_list": [
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "inv_delta": 8,
+  "m_start": {
+    "eps": 5,
+    "delta": 13
+  },
+  "grow": 1.5,
+  "m_max": 200,
+  "chunk_budget": 1000000,
+  "out_root": "results/eps_delta"
+}
