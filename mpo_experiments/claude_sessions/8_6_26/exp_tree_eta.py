@@ -21,11 +21,15 @@ run `reps` times independently (own seed per run).  Two MODES:
 The figure draws each mode as the error above (mean of the runs, +- one standard
 deviation band) and the cost of one sample below (the exact _ec tally).
 
-The block of the tree holds an m^4 chi^2 d intermediate per sample, so m cannot follow
-a large eta without the max: with 16 eigenvalues and K = 8, m = 4 eta^2 would reach 512.
+The block of the tree holds an m^4 chi^2 d intermediate per sample and its cost grows
+like m^4, so the constant eps of the rule is chosen by run time (CONFIG).
 
-FOLDER  results/tree_eta/<tag>/
+The whole experiment is run once per K of CONFIG "K_list", on the SAME spectra; the eta
+of a spectrum depends on K, so every K has its own x values, its own m and its own folder.
+
+FOLDER  results/tree_eta/<tag>/          (one per K; the tag carries K)
   vs_eta/<mode>/t=<t>/m=<m>/rep=<i>.pkl     one pickle per run (skipped if done)
+  spectra.json                               per point: t, eta, the eigenvalues, m per mode
   plots/tree_eta.png, plots/summary.json, config.json
 """
 
@@ -45,23 +49,31 @@ from exp_general_tn import (single_estimates, seed_for, load_pkl, save_pkl, load
 
 # %% [2] CONFIG --------------------------------------------------------------------------
 CONFIG = {
-    "d": 4,                     # physical legs; isometric cores need chi <= d
-    "chi": 4,                   # bonds; the eigenvalues need eigenvalues <= chi^2
-    "eigenvalues": 16,
+    "d": 6,                     # physical legs; isometric cores need chi <= d
+    "chi": 6,                   # bonds; the eigenvalues need eigenvalues <= chi^2
+    "eigenvalues": 36,
     "op_seed": 0,
     "dist": "rademacher",
     "seed": 0,
 
-    "K": 8,
+    "K_list": [4, 8],           # the whole experiment once per K, K = 4 first; own folder each
     "m": 4,                     # the fixed sketch size, and the base of the rule
-    "eps": 1 / 20,              # theorem_m: m = m * max{1, eta^2 eps}
-    "t_list": [0.01, 0.125, 0.245, 0.385, 1.0],   # spectrum [1, t, ..., t]: spiked -> flat
-                                # (eta = 1.15, 2.87, 4.67, 6.77, 11.31 at K = 8)
+    "eps": 1 / 90,              # theorem_m: m = m * max{1, eta^2 eps}.  The constant is set
+                                # by run time: the largest m (flat spectrum, K = 8) is 24,
+                                # ~21 server hours; 1/105 gives a largest m of 20, ~11 hours
+    # spectrum [1, t, ..., t]: spiked -> flat, ten points evenly spaced in the eta of K = 8
+    #   K = 8: eta = 1.17 3.60 6.03 8.45 10.88 13.30 15.73 18.15 20.58 23.00
+    #          theorem_m gives m = 4 4 4 4 5 8 11 15 19 24
+    #   K = 4: eta = 1.17 3.60 6.00 8.31 10.35 11.96 13.09 13.83 14.31 14.70
+    #          theorem_m gives m = 4 4 4 4 5 6 8 9 9 10
+    # (the first run, 2026-12-02: d = chi = 4, 16 eigenvalues, K = 8, eps = 1/20,
+    #  t = 0.01, 0.125, 0.245, 0.385, 1.0, m = 4, 4, 4, 9, 26)
+    "t_list": [0.005, 0.0743, 0.1436, 0.2129, 0.2822, 0.3518, 0.4227, 0.4982, 0.591, 1.0],
     "modes": ["fixed_m", "theorem_m"],
     "M": 1000,                  # single estimates averaged into ONE estimate = one run
     "reps": 10,                 # independent runs per point
 
-    "mem_gb": 4.0,              # per batch, for the block's m^4 chi^2 d complex intermediate
+    "mem_gb": 8.0,              # per batch, for the block's m^4 chi^2 d complex intermediate
     "out_root": os.path.join("results", "tree_eta"),
 }
 
@@ -99,15 +111,20 @@ def run_unit(cfg, path, op, K, m, context):
 
 def run(cfg, folder):
     K = cfg["K"]
+    spectra = []                # the points of the sweep; saved as spectra.json
+    for t in cfg["t_list"]:
+        spectrum = [1.0] + [t] * (cfg["eigenvalues"] - 1)
+        eta = eta_of(spectrum, K)
+        spectra.append({"t": t, "eta": eta, "eigenvalues": spectrum,
+                        "m": {"fixed_m": cfg["m"],
+                              "theorem_m": round(cfg["m"] * max(1.0, eta ** 2 * cfg["eps"]))}})
+    with open(_lp(os.path.join(folder, "spectra.json")), "w") as f:
+        json.dump(spectra, f, indent=2)
     for mode in cfg["modes"]:
-        for t in cfg["t_list"]:
-            spectrum = [1.0] + [t] * (cfg["eigenvalues"] - 1)
-            eta = eta_of(spectrum, K)
-            op = TreeOp(spectrum, d=cfg["d"], chi=cfg["chi"], seed=cfg["op_seed"],
-                        device=DEVICE)
-            m = cfg["m"]
-            if mode == "theorem_m":
-                m = round(cfg["m"] * max(1.0, eta ** 2 * cfg["eps"]))
+        for point in spectra:
+            t, eta, m = point["t"], point["eta"], point["m"][mode]
+            op = TreeOp(point["eigenvalues"], d=cfg["d"], chi=cfg["chi"],
+                        seed=cfg["op_seed"], device=DEVICE)
             for rep in range(cfg["reps"]):
                 path = os.path.join(folder, "vs_eta", mode, f"t={t}", f"m={m}",
                                     f"rep={rep}.pkl")
@@ -203,16 +220,22 @@ def plot(cfg, folder):
 
 # %% [6] main ------------------------------------------------------------------------------
 def main(cfg=None):
-    cfg = dict(CONFIG if cfg is None else cfg)
-    tag = (f"tree_d{cfg['d']}_chi{cfg['chi']}_eig{cfg['eigenvalues']}_K{cfg['K']}"
-           f"_m{cfg['m']}_M{cfg['M']}_reps{cfg['reps']}_{cfg['dist']}_seed{cfg['seed']}")
-    folder = os.path.join(cfg["out_root"], tag)
-    os.makedirs(_lp(folder), exist_ok=True)
-    json.dump(cfg, open(_lp(os.path.join(folder, "config.json")), "w"), indent=2, default=str)
     t0 = time.time()
-    run(cfg, folder)
-    plot(cfg, folder)
-    print(f"\ndone in {time.time() - t0:.0f}s  ->  {os.path.abspath(folder)}")
+    for K in (CONFIG if cfg is None else cfg)["K_list"]:
+        cfg_K = {**(CONFIG if cfg is None else cfg), "K": K}
+        tag = (f"tree_d{cfg_K['d']}_chi{cfg_K['chi']}_eig{cfg_K['eigenvalues']}_K{K}"
+               f"_m{cfg_K['m']}_M{cfg_K['M']}_reps{cfg_K['reps']}_{cfg_K['dist']}"
+               f"_seed{cfg_K['seed']}_t{cfg_K['t_list'][0]}-{cfg_K['t_list'][-1]}"
+               f"_eps1over{round(1 / cfg_K['eps'])}")
+        folder = os.path.join(cfg_K["out_root"], tag)
+        os.makedirs(_lp(folder), exist_ok=True)
+        json.dump(cfg_K, open(_lp(os.path.join(folder, "config.json")), "w"), indent=2,
+                  default=str)
+        run(cfg_K, folder)
+        plot(cfg_K, folder)
+        print(f"\nK = {K} done at {time.time() - t0:.0f}s  ->  {os.path.abspath(folder)}",
+              flush=True)
+    print(f"\ndone in {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":
