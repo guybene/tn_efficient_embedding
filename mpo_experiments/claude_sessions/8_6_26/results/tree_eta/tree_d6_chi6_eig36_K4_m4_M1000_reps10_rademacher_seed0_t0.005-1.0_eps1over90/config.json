@@ -1,0 +1,35 @@
+{
+  "d": 6,
+  "chi": 6,
+  "eigenvalues": 36,
+  "op_seed": 0,
+  "dist": "rademacher",
+  "seed": 0,
+  "K_list": [
+    4,
+    8
+  ],
+  "m": 4,
+  "eps": 0.011111111111111112,
+  "t_list": [
+    0.005,
+    0.0743,
+    0.1436,
+    0.2129,
+    0.2822,
+    0.3518,
+    0.4227,
+    0.4982,
+    0.591,
+    1.0
+  ],
+  "modes": [
+    "fixed_m",
+    "theorem_m"
+  ],
+  "M": 1000,
+  "reps": 10,
+  "mem_gb": 8.0,
+  "out_root": "results/tree_eta",
+  "K": 4
+}
