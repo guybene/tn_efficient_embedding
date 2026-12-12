@@ -62,7 +62,7 @@ DTYPE = torch.float32          # the algorithms; the exact value is computed in 
 
 # %% [2] CONFIG --------------------------------------------------------------------------
 CONFIG = {
-    "dist": "rademacher",
+    "dist": "gaussian",
     "seed": 0,
     "device": "cpu",
 
@@ -72,7 +72,7 @@ CONFIG = {
     "K_list": [3, 4, 5, 6, 7, 8, 9, 10],
     "algos": ["ours", "kron"],
     "m_factor": 2,              # m = m_factor * nodes at every point
-    "M": 300,                   # samples of ours averaged into ONE estimate = one run;
+    "M": 500,                   # samples of ours averaged into ONE estimate = one run;
                                 # kron averages ceil(M * m^3 / 3)
     "reps": 10,                 # independent runs per point
     "chunk_budget": 100_000_000,   # numbers held per batch tensor: samples per batch =
