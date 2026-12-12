@@ -1,0 +1,1905 @@
+%==============================================================
+% Tensor Tree Sketching
+%
+% Compile with:  pdflatex -> bibtex -> pdflatex -> pdflatex
+% (or simply:    latexmk -pdf main.tex)
+%==============================================================
+\documentclass[11pt]{article}
+
+%--------------------------------------------------------------
+% Encoding and fonts
+%--------------------------------------------------------------
+%Font shape `T1/cmr/m/scit' undefined
+\usepackage[T1]{fontenc}
+\usepackage{lmodern} 
+\usepackage[utf8]{inputenc}
+\usepackage{xcolor}
+
+%--------------------------------------------------------------
+% Math
+%--------------------------------------------------------------
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{mathtools}
+\usepackage{bm}
+\usepackage{braket}
+
+%--------------------------------------------------------------
+% Graphics and misc
+%--------------------------------------------------------------
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning, calc}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage{algorithm,algorithmic}
+
+%--------------------------------------------------------------
+% Paper margins
+%--------------------------------------------------------------
+\usepackage{geometry}
+\geometry{verbose,tmargin=3.5cm,bmargin=3.5cm,lmargin=2.5cm,rmargin=2.5cm}
+
+%--------------------------------------------------------------
+% References (biblatex with the classic bibtex backend, matching refs.bib)
+%--------------------------------------------------------------
+\usepackage[
+  backend=bibtex,
+  style=numeric,
+  sorting=nyt,
+  maxbibnames=99,
+  giveninits=true,
+]{biblatex}
+\addbibresource{refs.bib}
+
+%--------------------------------------------------------------
+% Hyperlinks and cross-references
+% (hyperref then cleveref, in this order)
+%--------------------------------------------------------------
+\usepackage{hyperref}
+\usepackage[capitalize]{cleveref}
+\crefname{definition}{Definition}{Definitions}
+\Crefname{definition}{Definition}{Definitions}
+
+%--------------------------------------------------------------
+% Project macros
+%--------------------------------------------------------------
+\input{tensor_macros_v1}
+
+%--------------------------------------------------------------
+% Lean-formalization annotations
+% Visible while drafting; define \LEANPRODUCTION to hide them.
+% See lean/CLAUDE.md for the paper<->Lean status workflow.
+%--------------------------------------------------------------
+\input{lean/latex/leanrefs}
+
+%--------------------------------------------------------------
+% Theorem-like environments
+%--------------------------------------------------------------
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{assumption}[theorem]{Assumption}
+\newtheorem{example}[theorem]{Example}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+%==============================================================
+% Title
+%==============================================================
+\title{Stochastic Matrix Moment Estimation of Tensor Network Structured Operators}
+
+\author{%
+  Guy Ben Eliezer \and
+  Leia Greenberg \and
+  Haim Avron\thanks{Tel Aviv University}
+  % \and Co-author \thanks{Affiliation.}
+}
+
+\date{\today}
+
+%==============================================================
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study the estimation of the spectral moments $\trace(\matA^k)$ of a Hermitian positive semidefinite matrix $\matA\in\C^{d^N\times d^N}$ given as a tensor network.
+Our main motivation is entanglement estimation in quantum many-body physics, where $\matA$, the reduced density matrix of a matrix product state, is a matrix product operator (MPO). {\color{red} We need to make sure that this motivating case is not too trivial if the split is to two continious blocks. See discussion near end of II.B.1 in Noa's paper.}
+Exact contraction scales exponentially: for an MPO with bond dimension $D$, every contraction order of the network of $\trace(\matA^k)$ requires time and memory at least $\min(D^k,d^{2N})$.
+Existing stochastic trace estimators with provable guarantees also have a cost or sample size exponential in $N$ or $k$.
+We propose the estimator $E_k=\trace\bigl(\matS^{(1)}\matA\,\matS^{(2)\T}\matS^{(2)}\matA\cdots\matS^{(k)}\matA\,\matS^{(1)\T}\bigr)$, which inserts independent random sketches between consecutive copies of $\matA$.
+The sketches are Gaussian tree tensor networks with a single output edge of dimension $m$, built and applied along a contraction path of the network of $\matA$, so every $m\times m$ factor $\matS^{(r)}\matA\,\matS^{(r+1)\T}$ is computed without forming $\matA$.
+We show that $E_k$ approximates $\trace(\matA^k)$ to relative error $\varepsilon$ with probability at least $1-\delta$ whenever each sketch approximately preserves the norm of any fixed vector, except with probability polynomially small in $d^N$; no subspace embedding is needed.
+Combined with known guarantees for Gaussian tensor network embeddings, this yields a sketch size $m$ polynomial in $N$, $\log d$, $k$, $1/\varepsilon$, $\log(1/\delta)$ and the ratio of the trace of $\matA$ to its Schatten-$k$ norm.
+For MPOs, we obtain an algorithm whose cost, $O\bigl(kN(dDm^3+d^2D^2m^2)+km^3\bigr)$, is polynomial in $N$, $d$, $D$, $k$ and $m$.
+Numerical experiments demonstrate the effectiveness of our algorithm.
+\end{abstract}
+
+\leanmodebanner
+%--------------------------------------------------------------
+% Introduction
+%--------------------------------------------------------------
+
+\section{Introduction}
+\label{sec:introduction}
+
+Many applications of scientific computing, especially in computational physics, call for working with vectors and matrices whose dimension is exponential in their actual ``size'' (dictated by the characteristics of the problem at hand). The main motivating example for this work is quantum many-body physics, where the density of a quantum state of $N$ interacting subsystems, each with local dimension $d$, is represented by an operator on an Hilbert space with dimension $d^N$. However, examples are abound also in numerical analysis, statistics, and machine learning 
+(\cite{kolda-2009-tensordecompositionsapplications, grasedyck2013survey, cichocki2016tensor})
+  When $N$ is large, working with such matrices directly is hopeless.
+
+One of the most successful paradigms for working with such vectors and matrices is the use of {\em tensor networks (TN)}. This is accomplished by modeling an exponentially large
+vector or matrix as the contraction of several tensors of small order. One widely used instantiation of this paradigm, originating from the computational physics literature, is the use of {\em Matrix Product States (MPS)} to model vectors, and {\em Matrix Product Operators (MPO)} to model matrices (\cite{schollwock2011, pirvu2010MPO}). See \Cref{fig:mps-mpo-mpop} for tensor diagrams of MPS and MPO networks. In the scientific computing literature MPS and MPO are referred to as {\em Tensor Train} and {\em TT-matrix}, respectively~\cite{oseledets2011tt}. 
+
+This paper proposes an algorithm for estimating the spectral moments of a Hermitian positive semidefinite (PSD) matrix $\matA\in\C^{d^{N}\times d^{N}}$ which is a matricization (reshaping) of a tensor network. The $k$'th  spectral moment of a matrix is the sum of the powers of the matrix's eigenvalues, i.e., $\trace(\matA^k)$. A specialized instantiation of our proposed algorithm estimates the $k$'th spectral moment of a MPO to $\epsilon$ relative error with high probability in time that is polynomial in network parameters ($N,d,D$), target moment ($k$), estimation quality parameters ($\epsilon^{-1},\log(1/\delta)$), and the ratio $\eta\coloneqq\trace(\matA)/\Xnorm{\matA}{k}$ between the trace of $\matA$ and its Schatten-$k$ norm $\Xnorm{\matA}{k}=\trace(\matA^k)^{1/k}$. The sketch size it uses has dependence of $O(\epsilon^{-2}\log(1/\delta))$ in the estimation quality parameters ($\epsilon,\delta$), and grows at most quadratically with $\eta$. By H\"older's inequality, $1\le\eta\le\rank(\matA)^{1-1/k}$, so $\eta$ is small when the spectrum of $\matA$ is dominated by a few eigenvalues, but it can be large when the spectrum is flat (e.g., $\eta=d^{N(1-1/k)}$ for $\matA=\matI$). For the reduced density matrices that motivate this work, $\eta\le D$ whenever the subsystem is contiguous (see below). 
+
+Matrix moments reveal useful spectral properties of $\matA$, and have applications across scientific computing~\cite{meurant-2009-matrices} and machine learning  \cite{ghorbani2019investigation}. However, the main motivation for this work, and, in particular, for carefully studying moment estimation of MPOs, is estimation of entanglement in quantum states. The spectral moments of a {\em reduced density matrix (RDM)}, which in the physics literature are sometimes referred to as {\em Rényi moments}, are not only entanglement monotone and so measures of entanglement on their own, but also used for defining other entanglement measures~\cite{feldman2022entanglement}. 
+
+The setting that leads to moments of an MPO, which is what we consider as the main motivating application of this paper, is as follows. Consider a quantum system in a pure state $\vrho = \ket{\vpsi}\bra{\vpsi}$, where the state $\ket{\vpsi}$ is a MPS with bond dimension $\chi$. The density $\vrho$ is a flattening of a MPO with bond dimensions $D=\chi^2$. Consider a subsystem (subset of sites) $S$. The RDM of the subsystem $S$ is obtained by tracing out the environment, i.e., complement, of $S$, which we denote by $\overline{S}$:
+\[
+\vrho_S \coloneqq \trace_{\overline{S}}(\vrho)
+\]
+($\trace_{\overline{S}}$ denote the partial trace operator from quantum physics; see~\cite[Section 2]{meyer2026kronecker} for a general formal definition). The RDM $\vrho_S$ is also an MPO \cite{verstraete2004RDM_MPO}, and it is for $\matA = \vrho_S$ for which we wish to estimate spectral moments. If $S$ is a contiguous block of sites, then at most two bonds of the MPS join $S$ to $\overline{S}$, so the Schmidt rank of $\ket{\vpsi}$ across the bipartition $(S,\overline{S})$, which equals $\rank(\vrho_S)$, is at most $\chi^2=D$. Hence, for $\matA=\vrho_S$ we have $\eta\le D^{1-1/k}\le D$, and our algorithm runs in time polynomial in $N,d,D,k$, $\epsilon^{-1}$ and $\log(1/\delta)$. 
+
+Thus, even though our algorithm works for arbitrary tensor networks assuming we have an efficient and compatible contraction tree for that network (see Section {\color{red} XX} for details), our most complete description and strongest theoretical results are for the motivating case of an MPO $\matA$. Therefore, for conciseness, the rest of the introduction focuses on computing spectral moments of an MPO.
+
+Directly computing matrix moments of an MPO via contractions is possible, and can avoid exponential scaling in $N$ or $k$, but not both (see \Cref{thm:mpop-lower-bound}). Consider the case of $k=1$. Contracting the two physical legs (see Figure {\color{red} XX}) of each core can be accomplished in $O(NdD^2)$ for {\em bond dimension} (i.e., {\em TT-rank}) $D$, afterwards computing the trace amounts to a chain of matrix products. Multiplying two MPOs results in an MPO with bond dimension that is the product of the two bond dimensions, so we can compute an MPO representation of $\matA^k$ with bond dimension $D^k$. Once we have that representation computing the spectral moments takes $O(NdD^{2k})$ operations {\color{red} Claude seems to think this should be $O(Nkd^3D^{k+1})$. Need to figure out what was the correct one.}, which is exponential\footnote{In a practical implementation of this method one will incorporate rounding after each multiplication to avoid the exponential growth. However, there is little that can be said theoretically about the quality of the resulting approximation, so we do not consider it further.} in $k$. Alternatively, we can view the columns of the TN of $\matA^k$ as periods MPOs (aka, tensor rings) with bond dimension $d$ and physical dimension $D$ and contract along the columns first. However, the bond dimension now grows as $d^N$, again obtaining an algorithm with exponential cost. In fact, using the separator-based reasoning behind the treewidth lower bounds for tensor contraction~\cite{markov-2008-simulating}, one can show that every contraction ordering of the network of $\trace(\matA^k)$ costs at least $\min(D^k,d^{2N})$ operations, i.e., it must have exponential dependence on $\min(N,k)$; see \Cref{thm:mpop-lower-bound} in Appendix \ref{app:mpop-lower-bound}.
+
+Thus, we need to consider alternatives. The fundamental algorithm for stochastic estimation of the trace is the Girard-Hutchinson estimator (\cite{girard1989, hutchinson1989}): 
+\begin{equation*}
+\trace(\matM)\approx H_l(\matM) \coloneqq \frac1\ell\sum_{i=1}^l\vx_{i}^\T\matM\vx_{i}
+\end{equation*}
+where the vectors $\vx_1,\dots,\vx_l$  are independent, identically distributed random vectors with the isotropic property, i.e., $\mathbb{E}[\vx\vx^\T]=\matI_{N^d}$.
+Obviously, this can be applied to $\matM = \matA^k$, requiring $kl/2$ matrix vector products with $\matA$.  The key questions then are how many samples $l$ do we need to get an $\epsilon$ error with high probability, and can we efficiently compute products $\matA\vx_i$? {\color{red} And can we hold M in memory? For $A^k$  we cant
+}
+
+If entries of $\vx_i$ are iid standard Gaussian or Radamacher variables, it is well known that $l= O(\epsilon^{-2}\log(1/\delta))$ {\color{red} is it $\epsilon^{-2}$ or worse?} samples suffice for $\epsilon$ relative error with probability of at least $1-\delta$ {\color{red} [Add citations]}. However, for such general vectors we cannot exploit the MPO structure of $\matA$ when taking products, and cost of computing $\matA\vx_i$ is exponential in $N$ {\color{red} True only for $A^k$}. 
+
+In order to exploit the MPO structure of $\matA$ it is desirable for $\vx_i$ to posses some compatible structure. It was recently shown that if $\vx_i$ is a Gaussian MPS (i.e., each entry in the cores is an appropriately normalized Gaussian random variable) with bond dimension at least $N-1$ then $l = O(\epsilon^{-2}\delta^{-1})$ samples suffice \cite{bujanovic2026tt, camano2026exp, cazeaux2026linear}. Using Gaussian MPS vectors to compute $H_l(\matA^k)$ is a big improvement over Gaussian vectors, but the number of operations is still exponential $k$ if $H_l(\matA^k)$ is computed exactly  {\color{red}I think in this case its a memory issue and not number of operations}. The reason is that even though the product of a MPO and MPS is a MPS, the bond dimensions get multiplied, so we still end up with a $D^{k/2}$ dependence for computing a single quadratic form. Exponential scaling can be avoided by using algorithms for MPO-MPS multiplication that truncate the resulting MPS, such as successive randomized compression~\cite{camano2025src},  however this results only in approximate computation of $H_l(\matA^k)$, without theoretical guarantees. 
+
+Feldman et al. proposed an alternative strategy: insert probing vectors between layers of $\matA$~\cite{feldman2022entanglement}\footnote{We remark that \cite{feldman2022entanglement} does not consider only MPO, but also more general models.}. That is, the estimator is 
+\begin{equation*}
+\trace(\matA^k)\approx H^k_l(\matA) \coloneqq \frac1\ell\sum_{i=1}^l\vx_{i}^{(1)\T}\matA\vx_{i}^{(2)}\vx_{i}^{(2)\T}\matA\vx_i^{(3)}\cdots \vx_i^{(k)\T}\matA\vx_i^{(1)}
+\end{equation*}
+where $\vx^{(1)}_1,\dots, \vx^{(1)}_l, \dots, \vx^{(k)}_1,\dots, \vx^{(k)}_l$ are independent probing vectors. To make the computation of $H^k_l(\matA)$ efficient, Feldman et al. propose to further constrain $\vx^{(j)}_i$ to have Kronecker structure, i.e., $\vx_i^{(j)}=\vy_{i,1}^{(j)}\kronprod\cdots \vy_{i,N}^{(j)}$ where $\vy^{(j)}_{i,N} \in \C^d$. Under this constraint, $H^k_l(\matA)$ can be computed using $O(Nd^2D^2kl)$ operations, which seemingly avoids any exponential dependence on $N$ and $k$. The main problem with this approach is that exponential dependence creeps in via sample size $l$. It was recently shown that with Kronecker structured probing vectors an exponential in $N$ sample size is required for relative error approximation guarantees~\cite{meyer2026kronecker}. 
+
+Our proposed estimator is based on combining the idea of inserting probes between layers (i.e.,~\cite{feldman2022entanglement}) and using tensor structured sketches (i.e., {\color{red} [Add citations]}). However, unlike~\cite{feldman2022entanglement}, which averages vector probes, we use sketching matrices. Unlike  {\color{red} [Add citations]} we do not restrict ourselves to vectorization of MPS or sketching matrices that have independent MPS blocks (TTStack), but allow any sketch that is a vectorization  {\color{red} Matricization}.  of a tree structured network with Gaussian entries. Concretely, our method fixes a TN $G$ with $N+1$ dangling edges. $N$ such edges are size $d$ and serve column indices, while the last one has size $m$ and serves row indices. $m$ is the sketch dimension, which is also used inside the network (see details in Section {\color{red} XXX}). We sample $k$ concrete tensors using $G$, using Gaussian  {\color{red} Or Rademacher} {\color{red} Haim: Are you sure Solomonik actually shows that Rademacher works?}. entries in tensor nodes, forming $\matS^{(1)},\dots,\matS^{(k)}$. Our estimator is then 
+\begin{equation*}
+\trace(\matA^k)\approx \trace\!\left(\matS^{(1)}\matA\,\matS^{(2)\T}
+      \matS^{(2)}\matA\cdots
+      \matS^{(k)}\matA\,\matS^{(1)\T}\right)
+\end{equation*}
+ We establishes the precise conditions under which we obtain an $(\varepsilon,\delta)$ accurate embedding: 
+\begin{equation}
+\Pr[|\trace(\matA^k)-\trace\!\left(\matS^{(1)}\matA\,\matS^{(2)\T}\matS^{(2)}\matA\cdots
+\matS^{(k)}\matA\,\matS^{(1)\T}\right)|>\varepsilon\cdot\trace(\matA^k)]<\delta
+\end{equation}
+and show that for MPOs we obtain a estimator for which the number of operations is polynomial in $N,d,D,k$ and $\eta$. 
+      
+\paragraph{Our Contributions.}
+\begin{itemize}
+  \item For any PSD matrix $\matA$ in a tensor network form {\color{red} don't we need some conditions on $\matA$? We only have conditions on the tensor network, the dimension tree condition}, we give a family of sketches such estimator  \[
+    E_{k}
+      =\trace\!\left(\matS_{1}\matA\matS_{2}^{\T}
+        \matS_{2}\matA\cdots\matS_{k}\matA\matS_{1}^{\T}\right)
+  \]
+  approximates $\trace(\matA^k)$ to $\epsilon$ relative error with high probability with  sketch size which is polynomial in the network dangling edges, edge dimensions, power $k$ and $\eta$ (Theorem \ref{thm:tracek}). We give a heuristic algorithm to contract a general symmetric TN and calculate our estimator.
+  \item We give a complete algorithm for estimating moments of MPOs which approximates moments to relative $\epsilon$ error with high probability in time that is polynomial in $N,d,D,k$ and $\eta$, hence polynomial in $N,d,D$ and $k$ for RDMs of contiguous subsystems (see Sec. \ref{sec:alg-mpo})
+  \item We report numerical experiments to assert our claim for our theorem and algorithms for MPO and general case. 
+\end{itemize}
+
+\subsection{Related Work}
+\label{sec:related}
+
+{\color{red} TODO} 
+The threads to be developed are: 
+\begin{itemize}
+\item stochastic trace estimation and its
+variance-reduced variants \cite{hutchinson1989,girard1989,meyer2021hutchpp,persson2022nystrompp}
+
+\item Kronecker and rank-one probing, with its lower bounds
+\cite{meyer2026kronecker,bujanovic2021rankone,feldman2022entanglement}
+
+\item tensor-train random vectors for trace estimation \cite{bujanovic2026tt}
+
+and structured tensor-network sketches
+\cite{masolomonik2022,cazeaux2026linear,rakhshan2021rademacher,oseledets2011tt}.
+
+\item A recurring point is that oblivious subspace embeddings
+\cite{cazeaux2026linear,camano2025osi} are the wrong primitive here, since for a
+full-rank $\matA$ the relevant subspace is all of $\C^{d^{N}}$
+\item our element-wise union bound instead pays only the logarithm of the eigenbasis
+size %(\Cref{rem:osi}) 
+{\color{red} (broken Cref)}
+{\color{red} [+ a note on the connection between eigenvalues distribution (flat or spiked) to the result. Should probably be in the experiments].}
+
+\end{itemize}
+
+\section{Preliminaries}
+\subsection{Notation}
+We use lower case bold letters for vectors $({\mathbf{v,w}},...)$, upper case bold letters for matrices $(\mathbf{X,Y,..})$ and calligraphic letters for higher order tensors $(\tenA,\tenB)$. For $n\in\N$  we denote $[n]\coloneqq\{1,\dots n\}$. The identity matrix of size n is written as $\matI_{n}$. For matrices $\matX,\matY $, we denote $\matX\kronprod\matY$ as the Kronecker product. We denote $\Xnorm{\matA}{p}$ for the \emph{Schatten-$p$ norm} of a Hermitian PSD matrix $\matA\in\mathbb{F}^{n\times n}$, $ \Xnorm{\matA}{p}:=\Big(\sum_{i=1}^{n}\lambda_i^{p}\Big)^{1/p}
+  =\trace\bigl(\matA^{p}\bigr)^{1/p}$,
+where $\lambda_i$ are the matrix eigenvalues and $p\geq1$.
+ 
+\begin{definition}[Contraction]\label[definition]{def:contraction} 
+% Paper issue (for the authors): \mathbb{F} is used here and in the notation paragraph but no longer
+% defined; def:tensor, removed on 2026-12-07, said that it is R or C.
+% Lean: A and B are put on two vertices whose edges are their modes, the shared modes being the
+% same edges, and the two one-vertex networks are glued (contractionNet); (A,B) is the tensor this
+% network represents. The formula and "the modes are the unshared modes" are theorems
+% (contract2_apply, contractionNet_modes_univ); with named modes this is
+% TensorNetworks.Net.value_glue_single.
+\leanref{TensorTreeSketching.contract2}\leanok
+\leanref{TensorTreeSketching.contract2_apply}\leanok
+\leanref{TensorTreeSketching.contractionNet_modes_univ}\leanok
+\leanref{TensorNetworks.Net.value_glue_single}\leanok
+\leanuses{contractionNet, TensorNetworks.Net.single, TensorNetworks.Net.value_glue, TensorNetworks.Net.contract, appendIdx}%
+\leanref{TensorTreeSketching.contractCost}\leanok
+\leanref{TensorTreeSketching.TN.stepCost_eq_edgesBetween}\leanok
+\leanref{TensorTreeSketching.TN.cut_eq_edgesBetween}\leanok
+\leanref{TensorTreeSketching.ContractionLB.ClosedNet.stepCost_eq}\leanok
+\leanref{TensorTreeSketching.contractCost_eq}\leanok
+\leanref{TensorTreeSketching.unfold2_contract2}\leanok
+\leanuses{TensorNetworks.Shape.stepCost, TensorNetworks.Shape.stepCost_eq, contractionShape, contractCost_matMul, ContractionLB.ClosedNet.stepCost, ContractionLB.ClosedNet.mem_boundary_inter}
+
+ Let $\tenA\in\mathbb{F}^{a_1\times\cdots\times a_p\times s_1\times\cdots\times s_t}$
+and
+$\tenB\in\mathbb{F}^{s_1\times\cdots\times s_t\times b_1\times\cdots\times b_q}$
+share the $t$ modes of sizes $s_1,\dots,s_t$, indexed by the common multi-index
+$\vr=(r_1,\dots,r_t)\in[s_1]\times\cdots\times[s_t]$. Their
+\emph{contraction} $(\tenA,\tenB)$ is the order-$(p+q)$ tensor in
+$\mathbb{F}^{a_1\times\cdots\times a_p\times b_1\times\cdots\times b_q}$ obtained
+by summing the product over the shared index set,
+\[
+  (\tenA,\tenB)_{\vi,\vec{j}}
+    =\sum_{\vr\in[s_1]\times\cdots\times[s_t]}
+      \tenA_{\vi,\vr}\,\tenB_{\vr,\vec{j}},
+  \qquad
+  \vi\in[a_1]\times\cdots\times[a_p],\ \
+  \vec{j}\in[b_1]\times\cdots\times[b_q],
+\]
+whose modes are the unshared modes of $\tenA$ followed by those of
+$\tenB$.
+% Lean: for two intermediate tensors of a TN with dangling edges the cost is the product of the
+% sizes of all their modes (TensorNetworks.Shape.stepCost); in a graph TN the summed modes are
+% exactly the edges joining U and W (cut_eq_edgesBetween).
+% contractCost is the library cost (Shape.stepCost) of the one contraction of the network of
+% def:contraction; the formula is contractCost_eq and the unfolding claim unfold2_contract2.
+
+Unfolding $\tenA$ to
+$\mathbb{F}^{(\prod_{u=1}^{p}a_u)\times(\prod_{w=1}^{t}s_w)}$ and $\tenB$ to
+$\mathbb{F}^{(\prod_{w=1}^{t}s_w)\times(\prod_{v=1}^{q}b_v)}$, the contraction is
+the product of these two matrices, with computational cost 
+\[
+  C_{\tenA,\tenB}
+    =\Bigl(\prod_{u=1}^{p}a_u\Bigr)
+     \Bigl(\prod_{w=1}^{t}s_w\Bigr)
+     \Bigl(\prod_{v=1}^{q}b_v\Bigr).
+\]
+The cost of contracting an entire network is the sum of the pairwise costs
+$C_{\tenA,\tenB}$ incurred along a chosen contraction order, depending on that order.
+
+\end{definition}
+
+We also use the following notions, defined formally in Appendix~\ref{app:definitions}.
+The \emph{intermediate tensor} $\tenA_W$ of a vertex set $W$ is the tensor represented by the sub network on $W$.
+A \emph{contraction path} $T_0$ is a sequence of pairwise contractions of intermediate tensors that ends in a single tensor; its total cost $C(T_0)$ is the sum of the costs of its contractions, and its \emph{contraction tree} records the same contractions as a rooted binary tree.
+An order-$2N$ tensor with row modes $(e_i^{r})_{i\in[N]}$ and column modes $(e_i^{c})_{i\in[N]}$ is \emph{symmetric} if its \emph{symmetric matricization} $\operatorname{SymMat}(\tenA)$, the unfolding with rows and columns in matching order, is a symmetric matrix (Hermitian over $\C$).
+Finally, the \emph{row} and \emph{column dimension trees} of $T_0$ record which row (respectively column) dangling edges are merged along $T_0$, and in which order.
+
+%--------------------------------------------------------------
+% Problem Statement
+%--------------------------------------------------------------
+
+\section{Problem Statement}
+\label{sec:problem}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.3\textwidth]{Illustrations/sketched_mpo_e2.png}
+\caption{An example for estimator $E_2$ created by algorithm \ref{alg:mpop} with $k=2,N=4$. The contraction path of an MPO that contracts from left to right leaves us with this tree structure sketching TN.}
+\label{fig:mpo-e2}
+\end{figure}
+
+Let $\bigl(G_{\tenA},(e_i^{r})_{i\in[N]},(e_i^{c})_{i\in[N]},T_0\bigr)$ be a
+symmetric Tensor Network (\Cref{def:symtn}) whose symmetric matricization
+$\matA=\operatorname{SymMat}(\tenA)\in\C^{d^{N}\times d^{N}}$ is a Hermitian
+positive semidefinite matrix, and fix a power
+$k\ge 1$. Our goal is a random scalar $E_k$, computed from the network alone
+without ever forming $\matA$ or $\matA^{k}$, with the following two properties.
+
+\begin{enumerate}
+  \item \textbf{$(\varepsilon,\delta)$ accuracy.} For a given $\varepsilon\in(0,1]$ and
+  $\delta\in(0,1)$,
+  \begin{equation}\label{eq:goal}
+    \Pr\Bigl[\,\bigl|E_{k}-\trace(\matA^{k})\bigr|
+      \le\varepsilon\,\trace(\matA^{k})\,\Bigr]\;\ge\;1-\delta .
+  \end{equation}
+  \item \textbf{Efficient evaluation.} The FLOP count and memory needed to compute
+  $E_k$ are at most polynomial in all system parameters, i.e. the number of sites $N$, the
+  edge dimensions $d$, the power $k$ and the error and probability for error $\varepsilon,\delta$.
+\end{enumerate}
+
+The bottleneck is that merely forming the $k$-th power even at the tensor network level can be exponentially expensive in $k$, for an MPO with bond
+dimension $D$ the power has bond dimension $D^{k}$ (\Cref{sec:alg-mpo}), so
+even a single Girard--Hutchinson query $\vx^{\top}\matA^{k}\vx$ pays this
+exponential cost.
+
+\paragraph{Our approach.}
+We draw $k$ independent samples from a sketching TN
+$G_{S}=(V_{S},E_{S})$ (\Cref{def:sketching-tn}), denoting the $i$-th sample
+by $G_{S}^{(i)}$ and its matricization by
+\begin{equation}
+    \matS^{(i)}:=\operatorname{mat}\left(G_{S}^{(i)}\right)\in\R^{m\times d^{N}}\label{S_mat_def}
+\end{equation}
+and take as our estimator
+\begin{equation}\label{eq:estimator}
+  E_{k}
+    :=\trace\!\left(\matS^{(1)}\matA\,\matS^{(2)\top}
+      \matS^{(2)}\matA\cdots
+      \matS^{(k)}\matA\,\matS^{(1)\top}\right)
+    \;\approx\;\trace(\matA^{k}) ,
+\end{equation}
+where each of the $k$  evaluation of $\matS^{(i)}\matA\matS^{(i+1)\top}$ are evaluated at the tensor network level for efficient computation, (\Cref{fig:mpo-e2}).
+\Cref{sec:theory} determines the sketch dimension $m$ for which
+property~1 holds, and \Cref{sec:algorithms} gives contraction paths for which
+property~2 holds.
+
+%--------------------------------------------------------------
+% Theory
+%--------------------------------------------------------------
+\section{Theory (temp title)}
+\label{sec:theory}
+
+\subsection{Symmetric Tensor Networks as Matrices}
+\label{sec:matrixview}
+Throughout this section we write $d_i:=\dim(e_i^{r})=\dim(e_i^{c})$ for
+$i\in[N]$ and
+\[
+  d_{\Pi}\;:=\;\prod_{i=1}^{N} d_i ,
+\]
+so that $\matA=\operatorname{SymMat}(\tenA)\in\C^{d_{\Pi}\times d_{\Pi}}$ is Hermitian PSD and $\matS^{(r)}\in\R^{m\times d_{\Pi}}$.
+Note that for the case where all $d_i$'s are equal to $d$, we have $d_{\Pi} =d^N$.
+The estimator of Eq. \eqref{eq:estimator} is a matrix expression in $\matA$ and in the sketches $\matS^{(1)},\dots,\matS^{(k)}$, so its analysis can be carried out entirely at the matrix level. For our theory, the only property we require of a sketch is the $(\varepsilon,\delta)$-accurate embedding property, which is defined as follows.
+
+\begin{definition}[$(\varepsilon,\delta)$-accurate embedding]\label[definition]{def:eps-delta}
+\leanref{TensorTreeSketching.IsAccurateEmbedding}\leanok
+A random matrix $\matS\in\mathbb{F}^{m\times n}$ is an
+\emph{$(\varepsilon,\delta)$-accurate embedding} if for every
+$\boldsymbol{\vx}\in\mathbb{F}^{n}$,
+\[
+  \Pr_{\matS}\Bigl[\,
+    \bigl|\,\TnormS{\matS\boldsymbol{\vx}}
+      -\TnormS{\boldsymbol{\vx}}\,\bigr|
+    >\varepsilon\,\TnormS{\boldsymbol{\vx}}
+  \,\Bigr]<\delta .
+\]
+\end{definition}
+
+\paragraph{The $k=1$ case}
+Before we show the proof for higher moments of a matrix $A$  we show the simpler case that the $(\varepsilon,\delta)$-accurate embedding property entails a probabilistic error bound for the estimation of the trace of $A$.
+\begin{lemma}[$(\varepsilon,\delta)$-accurate embedding entails an error bound on the trace estimation]
+\label[lemma]{thm:k1}
+\leanref{TensorTreeSketching.complex_trace_estimation_k1}\leanok
+\leanref{TensorTreeSketching.complex_trace_estimation_k1_failure}\leanok
+\leanuses{complex_trace_sketch_bound_of_eigen, complex_posSemidef_rank_one_decomp, complex_embed, IsAccurateEmbedding}
+Let $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ be a Hermitian PSD matrix and let $\matS\in\R^{m\times d_{\Pi}}$ be an $(\varepsilon,\delta')$-accurate embedding (\Cref{def:eps-delta}) with $\delta'=\delta/(2d_{\Pi})$.
+Then, with probability at least $1-\delta$,
+\begin{equation}
+      (1-\varepsilon)\trace(\matA)\le\trace(\matS\matA\matS^{\top})
+    \le(1+\varepsilon)\trace(\matA).\label{trace_eps_err}
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+Given an $\varepsilon,\delta\in (0,1),$ and a Hermitian PSD matrix $\matA$. We have that $\matA$ has the eigendecomposition
+$\matA=\matU\matLambda\matU^{\ha}$, with orthonormal eigenvectors $\vu_{1},\dots,\vu_{d_{\Pi}}\in\C^{d_{\Pi}}$ and $\matLambda=\diag(\lambda_{1},\dots,\lambda_{d_{\Pi}})$, $0\le\lambda_{i}\in \R$.
+Writing $\matLambda=\matLambda^{1/2}\matLambda^{1/2}$ and $\matB:=\matU\matLambda^{1/2}$ gives $\matA=\matB\matB^{\ha}$, whose columns are $\sqrt{\lambda_{i}}\,\vu_{i}$.
+Now assume that we have an $\matS\in \R^{m\times d_{\Pi}}$ that for every $\vu_i,i=1,...,d_{\Pi}$ has the following property \begin{equation}
+    (1-\varepsilon)\TnormS{\vu_i}\le\TnormS{\matS\vu_i}\le(1+\varepsilon)\TnormS{\vu_i}\label{S_eps_error}
+\end{equation}
+Since $\matS$ is real we have $\matS^{\top}=\matS^{\ha}$, and by $\trace(\matC\matC^{\ha})=\FnormS{\matC}$, applied to $\matC=\matS\matB$ we have
+\begin{equation}
+  \trace(\matS\matA\matS^{\top})
+  =\trace\!\bigl((\matS\matB)(\matS\matB)^{\ha}\bigr)
+  =\FnormS{\matS\matB}.
+\end{equation}
+
+Similarly, for $\matC=\matB$ we obtain 
+\begin{equation}
+\trace(\matA)=\FnormS{\matB}.    
+\end{equation}
+Summing over the columns of $\matB$ and discarding the vanishing terms, we obtain
+\begin{equation}\label{eq:SB-colsum}
+  \FnormS{\matS\matB}
+  =\sum_{i=1}^{d_{\Pi}}\TnormS{\matS\bigl(\sqrt{\lambda_{i}}\,\vu_{i}\bigr)}
+  =\sum_{i=1}^{d_{\Pi}}\lambda_{i}\TnormS{\matS\vu_{i}}\le(1+\varepsilon)\sum_{i=1}^{d_{\Pi}}\lambda_{i}\TnormS{\vu_{i}}=(1+\varepsilon)\FnormS{\matB}.
+\end{equation}
+Where in the last step we used Eq. \eqref{S_eps_error}. Similarly, we obtain  $$(1-\varepsilon)\FnormS{\matB}\le\FnormS{\matS\matB}$$
+Thus, if $\matS$ satisfies Eq. \eqref{S_eps_error}, we obtain
+$$  (1-\varepsilon)\trace(\matA)\le\trace(\matS\matA\matS^{\top})
+    \le(1+\varepsilon)\trace(\matA)$$
+
+If $\matS$ has the $(\varepsilon,\delta/(2d_{\Pi}))$-accurate
+property then, since the eigenvectors $\vu_1,\dots,\vu_{d_{\Pi}}\in\C^{d_{\Pi}}$
+are determined by $\matA$ alone and are therefore fixed prior to drawing
+$\matS$, \Cref{lem:complex-embed} shows that each of them fails to satisfy Eq. \eqref{S_eps_error} with
+probability less than $2\cdot\delta/(2d_{\Pi})=\delta/d_{\Pi}$. A union bound over the $d_{\Pi}$
+eigenvectors shows that with probability at least $1-\delta$ none of them
+fails, hence Eq. \eqref{S_eps_error} holds simultaneously for all and Eq.
+\eqref{trace_eps_err} follows.
+\end{proof}
+\begin{remark}\label[remark]{rem:trace-to-embed}
+\leanref{TensorTreeSketching.isAccurateEmbedding_of_trace_bound}\leanok
+\leanref{TensorTreeSketching.embedding_of_trace_bound}\leanok
+\leanref{TensorTreeSketching.embedding_of_trace_bound_le}\leanok
+\leanuses{trace_vecMulVec_star_re, trace_sketch_vecMulVec_star_re, IsAccurateEmbedding}
+Taking $\matA=\vx\vx^{\ha}$ for a fixed $\vx\in\C^{d_{\Pi}}$ gives $$\trace(\matS\matA\matS^{\top})=\trace(\matS\vx\vx^{\ha}\matS^{\top})=\TnormS{\matS\vx}$$
+and $\trace(\matA)=\TnormS{\vx}$.
+So an $(\varepsilon,\delta)$ error bound on $\trace(\matS\matA\matS^{\top})$ for every Hermitian PSD $\matA$ is the $(\varepsilon,\delta)$-accurate embedding property of $\matS$, the converse of \Cref{thm:k1}, with no loss in $\delta$.
+\end{remark}
+Now, without leaning on \cref{thm:k1}  we give the higher moments theory that only uses the single vector embedding property.
+
+\begin{theorem}\label{thm:tracek}
+\leanref{TensorTreeSketching.complex_trace_estimation_k}\leanok
+\leanref{TensorTreeSketching.complex_trace_estimation_k_failure}\leanok
+\leanuses{complex_gram_control, complex_deviation_bound_rel}
+Let $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ be a Hermitian PSD matrix, $k \ge 2$, $\epsilon \in (0,1]$, $\delta \in (0,1)$, denote $\eta :=\frac{\trace(\matA)}{\Xnorm{\matA}{k}}$ and let each $\matS^{(r)}, r\in[k]$ have the $(\epsilon',\delta')$-embedding property with
+\begin{equation}\label{eq:eps-choice}
+\delta' \;=\; \frac{\delta}{4k\, d_{\Pi}^2},
+\qquad
+%##### CHANGED #####
+\epsilon' \;=\; \min\Big\{ \frac{\epsilon}{2\sqrt{2}\,k},\ \frac{1}{\sqrt{2}\,k\eta}\sqrt{\epsilon/2} \Big\}.
+%##### END CHANGED #####
+\end{equation}
+Then with the definition for $E_k$ in Eq. \eqref{eq:estimator} we have
+\begin{equation}\label{eq:thm-conclusion}
+%##### CHANGED #####
+\mathbb{P}\Big( \big| E_k - \trace(\matA^k) \big| \;\le\; \epsilon\, \trace(\matA^k) \Big) \;\ge\; 1-\delta .
+%##### END CHANGED #####
+\end{equation}
+\end{theorem}
+The proof rests on two lemmas \Cref{lem:gram} and \Cref{lem:master}, and is given at the end of this subsection. 
+\begin{lemma}[Two-sided control of the sketched Gram matrices]\label[lemma]{lem:gram}
+\leanref{TensorTreeSketching.complex_gram_control}\leanok
+\leanref{TensorTreeSketching.complex_gram_control_failure}\leanok
+\leanuses{complex_embed}
+Given a Hermitian PSD matrix $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ and then let $\matA=\matU\matLambda\matU^{\ha}$ be its eigen-decomposition, with orthonormal eigenvectors $\vu_{1},\dots,\vu_{d_{\Pi}}\in\C^{d_{\Pi}}$ and $\matLambda=\diag(\lambda_{1},\dots,\lambda_{d_{\Pi}})$, and set
+\[
+  (\Gamma_r)_{ij} \;:=\; \inner{\matS^{(r)} \vu_i}{\matS^{(r)} \vu_j} - \delta_{ij},
+  \qquad \text{for } r=1,\dots,k,\text{ and } i,j\in[d_{\Pi}],
+\]
+where $\inner{\vx}{\vy}=\vx^{\ha}\vy$ and $\delta_{ij}$  is the Kronecker delta. If each $\matS^{(r)}\in\R^{m\times d_{\Pi}}$ has the $(\epsilon',\delta')$-embedding property, then with probability at least $1 - 4k\, d_{\Pi}^2 \delta'$, simultaneously,
+\begin{equation}\label{eq:gram-event}
+%##### CHANGED #####
+\big| (\Gamma_r)_{ij} \big| \;\le\; \sqrt{2}\,\epsilon'
+%##### END CHANGED #####
+\qquad \text{for all } r \in [k],\ i,j \in [d_{\Pi}].
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+Fix $r$. For $i=j$: $(\Gamma_r)_{ii} = \TnormS{\matS^{(r)} \vu_i} - 1$ is real and $\TnormS{\vu_i} = 1$, so by \Cref{lem:complex-embed} $|(\Gamma_r)_{ii}| \le \epsilon'$ with probability $\ge 1-2\delta'$. For $i \neq j$: the orthonormality gives
+\[
+  \TnormS{\vu_i \pm \vu_j} = 2,
+  \qquad
+  \TnormS{\vu_i \pm i\vu_j} = 2,
+\]
+and the complex polarization identities
+\begin{align}
+\operatorname{Re}(\Gamma_r)_{ij}
+&= \tfrac14\Big( \big(\TnormS{\matS^{(r)}(\vu_i+\vu_j)} - 2\big) \;-\; \big(\TnormS{\matS^{(r)}(\vu_i-\vu_j)} - 2\big) \Big), \\
+\operatorname{Im}(\Gamma_r)_{ij}
+&= \tfrac14\Big( \big(\TnormS{\matS^{(r)}(\vu_i-i\vu_j)} - 2\big) \;-\; \big(\TnormS{\matS^{(r)}(\vu_i+i\vu_j)} - 2\big) \Big),
+\end{align}
+together with \Cref{lem:complex-embed} applied to the four fixed vectors $\vu_i\pm\vu_j$ and $\vu_i\pm i\vu_j$, give, on the intersection of the four events,
+\[
+%##### CHANGED #####
+\big|\operatorname{Re}(\Gamma_r)_{ij}\big| \le \tfrac14\big(2\epsilon'+2\epsilon'\big)=\epsilon',
+%##### END CHANGED #####
+\qquad
+%##### CHANGED #####
+\big|\operatorname{Im}(\Gamma_r)_{ij}\big| \le \epsilon',
+%##### END CHANGED #####
+\qquad\text{hence}\qquad
+%##### CHANGED #####
+\big|(\Gamma_r)_{ij}\big| \le \sqrt{2}\,\epsilon' .
+%##### END CHANGED #####
+\]
+Per sketch this is a union over $d_{\Pi} + 4\binom{d_{\Pi}}{2} \le 2d_{\Pi}^2$ fixed vectors, each failing with probability less than $2\delta'$ by \Cref{lem:complex-embed}, hence over the $k$ sketches the total failure probability is less than $4k\, d_{\Pi}^2 \delta'$.
+\end{proof}
+
+\begin{lemma}[Deterministic deviation bound]\label[lemma]{lem:master}
+\leanref{TensorTreeSketching.complex_deviation_bound_subsets}\leanok
+\leanref{TensorTreeSketching.complex_deviation_bound_binom}\leanok
+\leanref{TensorTreeSketching.complex_deviation_bound_rel}\leanok
+\leanuses{trace_selProd_eq_gaps, cycGaps, binom_tail, one_add_pow_sub_le}
+Let $\epsilon \ge 0$ and suppose $|(\Gamma_r)_{ij}| \le \epsilon$ for all $r \in [k]$, $i,j \in [d_{\Pi}]$. For $\emptyset \neq T = \{r_1 < \dots < r_j\} \subseteq [k]$ set $q_i^T := r_{i+1} - r_i$ for $1 \le i < j$ and $q_j^T := k - r_j + r_1$, so that $q_i^T \ge 1$ and $\sum_{i=1}^{j} q_i ^T= k$. Then
+\begin{equation}\label{eq:master}
+\big| E_k - \trace(\matA^k) \big|
+\;\le\;
+\sum_{\emptyset \neq T \subseteq [k]} \epsilon^{|T|} \prod_{i=1}^{|T|} \trace\!\big(\matA^{q_i^T}\big)
+\;\le\;
+\big( \Xnorm{\matA}{k} + \epsilon \trace(\matA) \big)^k - \Xnorm{\matA}{k}^{\,k} ,
+\end{equation}
+dividing by $\trace(\matA^k)$,\begin{equation}\label{eq:master-rel}
+\frac{\big| E_k - \trace(\matA^k) \big|}{\trace(\matA^k)}
+\;\le\;
+k\epsilon \;+\; \sum_{j=2}^{k} \binom{k}{j} (\epsilon\eta)^j
+\;\le\;
+k\epsilon + (k\epsilon\eta)^2
+\qquad \text{whenever } k\epsilon\eta \le 1 .
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+Denote $\matA$ 's eigen decomposition with $\matA=\matU\matLambda\matU^{\ha}$, where $\matU\in\C^{d_{\Pi}\times d_{\Pi}}$ unitary, whose columns are the eigenvectors $\vu_1,\dots,\vu_{d_{\Pi}}$, and $\matLambda=\diag(\lambda_1,\dots,\lambda_{d_{\Pi}})$. 
+For $r\in[k]$ define
+\begin{equation}\label{eq:Mr-def}
+\matM_r := \matU^{\ha}\matS^{(r)\top}\matS^{(r)}\matU \in\C^{d_{\Pi}\times d_{\Pi}} .
+\end{equation}
+Since $\matS^{(r)}$ is real and using the notation for $({\Gamma_r})_{ij}$  as in \cref{lem:gram} we get that $(\matM_r)_{ij}=\vu_i^{\ha}\matS^{(r)\top}\matS^{(r)}\vu_j=\inner{\matS^{(r)}\vu_i}{\matS^{(r)}\vu_j}=\delta_{ij}+(\Gamma_r)_{ij}$, i.e.
+\begin{equation}\label{eq:Mr-gamma}
+\matM_r=\matI_{d_{\Pi}}+\Gamma_r ,
+\end{equation}
+where $\matI_{d_{\Pi}}$ is the $d_{\Pi}\times d_{\Pi}$ identity. Substituting $\matA=\matU\matLambda\matU^{\ha}$ into Eq. \eqref{eq:estimator} and using $\matU\matU^{\ha}=\matI_{d_{\Pi}}$ together with the cyclicity of the trace (moving the trailing factor $\matU^{\ha}\matS^{(1)\top}$ to the front)
+\begin{equation}\label{eq:Ek-M}
+\begin{aligned}
+E_k
+&= \trace\!\Big(\matS^{(1)}\matU\matLambda\matU^{\ha}\matS^{(2)\top}\,\matS^{(2)}\matU\matLambda\matU^{\ha}\matS^{(3)\top}\cdots\matS^{(k)}\matU\matLambda\matU^{\ha}\matS^{(1)\top}\Big)\\
+&= \trace\!\Big(\underbrace{\matU^{\ha}\matS^{(1)\top}\matS^{(1)}\matU}_{\matM_1}\,\matLambda\,\underbrace{\matU^{\ha}\matS^{(2)\top}\matS^{(2)}\matU}_{\matM_2}\,\matLambda\cdots\underbrace{\matU^{\ha}\matS^{(k)\top}\matS^{(k)}\matU}_{\matM_k}\,\matLambda\Big)\\
+&= \trace\!\Big(\prod_{r=1}^{k}\matM_r\matLambda\Big)\\
+&=\trace\!\Big(\prod_{r=1}^{k}(\matI_{d_{\Pi}}+\Gamma_r)\matLambda\Big).
+\end{aligned}
+\end{equation}
+
+Where the last equation is from eq. \eqref{eq:Mr-gamma}. Expanding the $k$ factors $(\matI_{d_{\Pi}}+\Gamma_r)$ linearity of the trace gives one term for each choice, in every factor, of $\matI_{d_{\Pi}}$ or $\Gamma_r$. Indexing a term by the set $T\subseteq[k]$ of positions at which $\Gamma_r$ was chosen, define
+\begin{equation}\label{eq:term-def}
+\tenT_T := \trace\!\Big( \prod_{r=1}^{k} \matX_r \matLambda \Big),
+\qquad
+\matX_r := \begin{cases} \Gamma_r, & r\in T,\\ \matI_{d_{\Pi}}, & r\notin T.\end{cases}
+\end{equation}
+Then
+\begin{equation}\label{eq:expansion}
+E_k = \sum_{T \subseteq [k]} \tenT_T ,
+\qquad
+\tenT_\emptyset = \trace(\matLambda^k) = \trace(\matA^k).
+\end{equation}
+For $T = \{r_1 < \dots < r_j\}$, the factors of $\matLambda$ in \eqref{eq:term-def} sitting at positions $r_i, r_i+1,\dots,r_{i+1}-1$ are separated only by identities, so they merge into $\matLambda^{r_{i+1}-r_i}=\matLambda^{q_i^T}$ for $1\le i<j$. The $k-r_j+1$ trailing factors (positions $r_j,\dots,k$) and the $r_1-1$ leading ones (positions $1,\dots,r_1-1$) are joined by cyclicity of the trace into $\matLambda^{k-r_j+r_1}=\matLambda^{q_j^T}$. Hence
+\begin{equation}\label{eq:term-collapsed}
+\tenT_T
+= \trace\!\Big(\prod_{i=1}^{j}\Gamma_{r_i}\matLambda^{q_i^T}\Big).
+\end{equation}
+Since $\matLambda^{q}$ is diagonal, right-multiplication by it scales the columns of $\Gamma_{r_i}$:
+\begin{equation}\label{eq:gamma-lambda-entries}
+\big(\Gamma_{r_i}\matLambda^{q_i^T}\big)_{ab}
+= \sum_{c=1}^{d_\Pi} (\Gamma_{r_i})_{ac}\,(\matLambda^{q_i^T})_{cb}
+= \sum_{c=1}^{d_\Pi} (\Gamma_{r_i})_{ac}\,\lambda_c^{q_i^T}\delta_{cb}
+= (\Gamma_{r_i})_{ab}\,\lambda_b^{\,q_i^T}.
+\end{equation}
+Writing the trace and the matrix products explicitly we get:
+\begin{equation}\label{eq:trace-cycle}
+\trace\!\Big(\prod_{i=1}^{j}\Gamma_{r_i}\matLambda^{q_i^T}\Big)
+= \sum_{a_1=1}^{d_\Pi}\Big(\prod_{i=1}^{j}\Gamma_{r_i}\matLambda^{q_i^T}\Big)_{a_1a_1}
+= \sum_{a_1,\dots,a_j=1}^{d_\Pi}\ \prod_{i=1}^{j} \big(\Gamma_{r_i}\matLambda^{q_i^T}\big)_{a_i a_{i+1}},
+\qquad a_{j+1}:=a_1,
+\end{equation}
+where the trace closes the index chain, $a_{j+1}=a_1$. Substituting \eqref{eq:gamma-lambda-entries} into \eqref{eq:trace-cycle}, 
+\begin{equation}\label{eq:term-index}
+\tenT_T
+= \sum_{a_1,\dots,a_j = 1}^{d_{\Pi}}\ \prod_{i=1}^{j} (\Gamma_{r_i})_{a_i a_{i+1}}\, \lambda_{a_{i+1}}^{\,q^{T}_i}.
+\end{equation}
+
+Given some subset $\emptyset \neq T \subseteq [k]$ with $|T| = j$, the triangle inequality, $|(\Gamma_{r_i})_{a_i a_{i+1}}| \le \epsilon$ and $\lambda_a \ge 0$ give the inequality below.
+\begin{equation}\label{eq:perterm}
+|\tenT_T| \;\le\; \epsilon^{j} \sum_{a_1,\dots,a_j=1}^{d_{\Pi}} \prod_{i=1}^{j} \lambda_{a_{i+1}}^{\,q_i^T}
+\;=\; \epsilon^{j} \prod_{i=1}^{j} \Big( \sum_{a=1}^{d_{\Pi}} \lambda_a^{\,q_i^T} \Big)
+\;=\; \epsilon^{j} \prod_{i=1}^{j} \trace\!\big(\matA^{q_i^T} \big).
+\end{equation}
+Summing over $T \neq \emptyset$ yields the first inequality in Eq. \eqref{eq:master}. Since $\lambda_a \le \bigl(\sum_b \lambda_b^{k}\bigr)^{1/k} = \Xnorm{\matA}{k}$, we have $\lambda_a^{\,q} \le \Xnorm{\matA}{k}^{\,q-1}\,\lambda_a$ for $1 \le q \le k$, and so
+\begin{equation}\label{eq:tr-power}
+\trace(\matA^{q}) \;\le\; \Xnorm{\matA}{k}^{\,q-1} \trace(\matA),
+\qquad \text{hence} \qquad
+\prod_{i=1}^{j} \trace(\matA^{q_i^T}) \;\le\; \Xnorm{\matA}{k}^{\,k-j}\, \big(\trace \matA\big)^{j} \;=\; \eta^{\,j}\, \trace(\matA^{k}),
+\end{equation} 
+using $\sum_{i=1}^{j}(q_i^T-1)=k-j$ and $\Xnorm{\matA}{k}^{k}=\trace(\matA^{k})$ in the last step. There are $\binom{k}{j}$ subsets of size $j$, so the middle term of Eq. \eqref{eq:master} is at most $\sum_{j=1}^{k} \binom{k}{j} \epsilon^j (\trace\matA)^j \Xnorm{\matA}{k}^{\,k-j} = \bigl(\Xnorm{\matA}{k} + \epsilon\trace\matA\bigr)^k - \Xnorm{\matA}{k}^{\,k}$.
+
+For Eq. \eqref{eq:master-rel}: if $|T| = 1$ then $q_1^T = k$ and Eq. \eqref{eq:perterm} reads $|\tenT_T| \le \epsilon \trace(\matA^k)$; there are $k$ such terms. For $j \ge 2$, Eqs. \eqref{eq:perterm} and \eqref{eq:tr-power} give $|\tenT_T| \le (\epsilon\eta)^{j}\, \trace(\matA^k)$.
+Finally, for $x := \epsilon\eta$ with $kx \le 1$,
+\begin{equation}
+\sum_{j=2}^{k} \binom{k}{j} x^j \;=\; (1+x)^k - 1 - kx \;\le\; e^{kx} - 1 - kx \;\le\; (kx)^2 ,
+\end{equation}
+using $e^t \le 1 + t + t^2$ for $t \in [0,1]$.
+\end{proof}
+\begin{proof}[Proof of Theorem~\ref{thm:tracek}]
+By Lemma~\ref{lem:gram} and the choice $\delta' = \delta/(4k d_{\Pi}^2)$, the event of Eq. \eqref{eq:gram-event} holds with probability at least $1-\delta$. On this event apply Lemma~\ref{lem:master} with the entrywise bound $\sqrt{2}\,\epsilon'$. The choice from Eq. \eqref{eq:eps-choice} gives $k\sqrt{2}\epsilon' \le \epsilon/2$ and $(k\sqrt{2}\epsilon'\eta)^2 \le \epsilon/2 \le 1$ (in particular $k\sqrt{2}\epsilon'\eta \le 1$), hence by Eq. \eqref{eq:master-rel}
+\begin{equation}
+\big| E_k - \trace(\matA^k) \big| \;\le\; \Big( \frac{\epsilon}{2} + \frac{\epsilon}{2} \Big) \trace(\matA^k) \;=\; \epsilon\, \trace(\matA^k).
+\end{equation}
+\end{proof}
+
+\subsection{Candidates for Relevant Sketching Tensor Networks }
+\label{sec:sketch-examples}
+To get an error bound we have\Cref{thm:k1,thm:tracek} that apply to any real sketch with the per-vector embedding property. It remains to choose sketches that will give polynomial cost in the network parameters in order to get an efficient algorithm. From looking at \Cref{thm:tracek} we demand $\delta'=\delta/(4k\,d_{\Pi}^{2})$, so we focus our attention to tensor network that that per vector property depends logarithmically in the error for probability, so $\log(1/\delta')=\log(4k/\delta)+2\log d_{\Pi}$, which is linear in $N$. Contrary to sketches that their sketching parameters act like $\Theta(1/(\varepsilon^{2}\delta'))$.
+We give two families with the required logarithmic dependence.
+
+\subsubsection{Stacked tensor train probes.}
+
+Let $\boldsymbol{\omega}_1,\dots,\boldsymbol{\omega}_{\ell}\in\R^{d^{N}}$ be independent Gaussian Tensor Train vectors of rank $m$ \cite{rakhshan2020tensorized,camano2026exp,bujanovic2026tt}, and set $\matS:=\ell^{-1/2}\,[\boldsymbol{\omega}_1\cdots\boldsymbol{\omega}_{\ell}]^{\top}\in\R^{\ell\times d^{N}}$. Since $\trace(\matS\matA\matS^{\top})=\ell^{-1}\sum_{i=1}^{\ell}\boldsymbol{\omega}_i^{\top}\matA\boldsymbol{\omega}_i$ is the Girard--Hutchinson estimator with these probes, \cite[Theorem~9]{bujanovic2026tt} applied to $\matA=\vx\vx^{\top}$ gives the $(\varepsilon,\delta)$-accurate embedding property of $\matS$ whenever $m=Np$ and $\ell\ge16e^{7}p/\varepsilon^{2}$, with $p=2\lceil\tfrac12\log(1/\delta)\rceil$. Hence a Guassian Tensor Train satisfies the hypothesis of \Cref{thm:tracek}, and plugging the parameters $\delta'$ and $\epsilon'$ of Eq. \eqref{eq:eps-choice} into \cite[Theorem~9]{bujanovic2026tt} gives the explicit rank and number of probes.\begin{corollary}\label[corollary]{cor:k-stacked}
+% Lean: [bujanovic2026tt, Thm 9] is proved (for every rank R >= (N-1)p), not assumed.
+\leanref{TensorTreeSketching.complex_trace_estimation_k_stacked}\leanok
+\leanref{TensorTreeSketching.complex_trace_estimation_k_stacked_failure}\leanok
+\leanuses{complex_trace_estimation_k_failure, stackedTT_isAccurateEmbedding, bujanovic_tt_trace_bound_of_le, ttStack_trace_bound}
+Let $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ be a Hermitian PSD matrix, $k\ge2$, $\epsilon\in(0,1]$, $\delta\in(0,1)$ and $\eta=\trace(\matA)/\Xnorm{\matA}{k}$. Let $\matS^{(1)},\dots,\matS^{(k)}$ be independent samples of the stacked matrix $\matS=\ell^{-1/2}[\boldsymbol{\omega}_1\cdots\boldsymbol{\omega}_{\ell}]^{\top}$ of Gaussian Tensor Train vectors of rank $R$. If
+\[
+  R=\Omega\bigl(N\,(\log d_{\Pi}+\log(k/\delta))\bigr),
+  \qquad
+  \ell=\Omega\!\left(\frac{k^{2}\max\{1,\eta^{2}\epsilon\}}{\epsilon^{2}}\bigl(\log d_{\Pi}+\log(k/\delta)\bigr)\right),
+\]
+then the estimator $E_k$ of Eq. \eqref{eq:estimator} satisfies, with probability at least $1-\delta$,
+\[
+  \bigl|E_{k}-\trace(\matA^{k})\bigr|\;\le\;\epsilon\,\trace(\matA^{k}).
+\]
+(As in \Cref{cor:k-gaussian}, $E_k$ is complex in general for $k\ge2$, so the bound is on its modulus deviation.)
+\end{corollary}
+\begin{proof}
+Set $\delta'=\delta/(4k\,d_{\Pi}^{2})$ and $\epsilon'=\min\{\epsilon/(2\sqrt2 k),\,(\sqrt2 k\eta)^{-1}\sqrt{\epsilon/2}\}$ as in Eq. \eqref{eq:eps-choice}, so that $\epsilon'\le1$. \cite[Theorem~9]{bujanovic2026tt} applied to $\matA=\vx\vx^{\top}$ shows that $\matS$ is an $(\epsilon',\delta')$-accurate embedding whenever $R=Np$ and $\ell\ge16e^{7}p/\epsilon'^{2}$, with $p=2\lceil\tfrac12\log(1/\delta')\rceil$. Here $\log(1/\delta')=\log(4k/\delta)+2\log d_{\Pi}$ and $1/\epsilon'^{2}=\max\{8k^{2}/\epsilon^{2},\,4k^{2}\eta^{2}/\epsilon\}=4k^{2}\max\{2,\eta^{2}\epsilon\}/\epsilon^{2}$, so up to constant factors these two requirements are the stated bounds on $R$ and $\ell$. The claim follows from \Cref{thm:tracek}.
+\end{proof}
+
+\subsubsection{Sketching tensor networks with a single output edge.}
+We use theory from \cite{masolomonik2022} and \cite{ahle2020oblivious} in order to create a general family of sketching tensor network.
+We consider graph sketching tensor networks that have a linearization in which every node has row size $m$ (\Cref{def:linearization}). For such sketches the embedding property with $m$ being polynomial in all system parameters we create the following theory.
+We later give an explicit algorithm, \ref{alg:trace}, \ref{alg:mpop} that constructs a sketching tensor network that uses this theory. But the same theory goes to $S$  built like the algorithm given in \cite{masolomonik2022}.
+
+\begin{theorem}[{\cite[Theorem 3.1]{masolomonik2022}}]\label{prop:ma}\leanref{TensorTreeSketching.masolomonik_embedding}\leanaxiom
+% Lean: the axiom covers Gaussian and Rademacher cores (any mu : CoreDist; Rademacher by
+% rem:rademacher, since PR #21) on TREE-structured sketching TNs (connected, acyclic, one output
+% edge, every other non-data edge of size m: the G_S of rem:tree-sketch) with entries of standard
+% deviation 1/sqrt(m), and delta in (0,1/2), the range stated here: Ma--Solomonik Thm 3.1 with the
+% linearization of their Cor 3.2, in which every node has row size r_i = m. Two departures remain,
+% both restrictions of coverage; lifting either changes the trust boundary (human review).
+% (1) Graphs with such a linearization that are not trees (e.g. a triangle with edge sizes
+% sqrt(m), sqrt(m), m) are covered by Ma--Solomonik Thm 3.1 but not by the axiom. (2) One row size
+% for every node: since 2026-12-04 the statement lets each node v_i have its own row size r_i, with
+% entries of standard deviation 1/sqrt(r_i), as Thm 3.1 does; the axiom takes r_i = m for every
+% node, the case that cor:k1-gaussian, cor:k-gaussian and both algorithms use. Paper issue (for the
+% authors): def:sketching-tn draws all entries of G_S i.i.d. from one mu, so read literally they
+% share one standard deviation and every r_i = m; the per-node reading of Thm 3.1 needs
+% "independent entries, i.i.d. within each node" in def:sketching-tn or here. The restriction
+% to graphs is needed: for a hypergraph the conclusion fails (SketchShape.hyperedgeExample: three
+% cores on one hyperedge of size m have row sizes m, m, m, yet E||Sx||^2 = ||x||^2/m).
+% The axiom is for real vectors, as in Ma--Solomonik; complex vectors follow by lem:complex-embed.
+% Details: lean/TensorTreeSketching/Embedding.lean.
+\leanuses{IsSketchTN, TN.SketchShape.HasRowSizeLinearization, TN.SketchShape.IsTree.hasRowSizeLinearization, TN.SketchShape.isTree_of_hasRowSizeLinearization, TN.SketchShape.hyperedgeExample_hasRowSizeLinearization}
+Let  $\bigl(G_S,\;\mu,\;m,\;(e_i^{s})_{i\in[N]}\bigr)$ be a graph sketching TN with the distribution $\mu$  either Gaussian or Rademacher with mean $0$ and $N_E=|V_S|$ nodes, that has a linearization in which every node $v_i$ has row size $r_i$ (\Cref{def:linearization}) and entries of standard deviation $1/\sqrt{r_i}$, and let $\varepsilon\in(0,1]$, $\delta\in(0,1/2)$. If
+\[
+   r_i=\Omega\!\bigl(N_E\log(1/\delta)/\varepsilon^{2}\bigr)\quad\text{for every node } v_i,
+\]
+then $\matS=\operatorname{mat}(G_S)$ is an $(\varepsilon,\delta)$-accurate embedding.
+\end{theorem}
+\begin{remark}\label[remark]{rem:rademacher}
+\leanref{TensorTreeSketching.masolomonik_embedding}\leanaxiom
+% Lean: the instance mu = .rademacher of the prop:ma axiom (coreLaw .rademacher m: entries
+% +-1/sqrt(m), probability 1/2 each), on tree-structured sketching TNs as for prop:ma. The argument
+% given here was checked against the sources (2026-12-02): KMN (RANDOM 2011 = ECCC TR10-183 Rev. 2)
+% Thm 1, its extension to all deviations by stacking independent copies, Thm 6, and the conversion
+% to Ma--Solomonik's Def. 5 (with E||Sx||^2 = 1). Alternatives for the base case: Ahle et al.'s
+% Lemma 18 with sparsity s = m (the dense sign matrix), or the Hanson--Wright inequality for
+% Rademacher vectors. Details: lean/TensorTreeSketching/Embedding.lean, lean/CLAUDE.md.
+\leanuses{IsSketchTN, CoreDist, coreLaw}
+For Gaussian cores, \Cref{prop:ma} follows from \cite[Theorem~3.1]{masolomonik2022}, whose proof uses \cite[Lemmas~A.1, A.2 and~A.3]{masolomonik2022} and Markov's inequality. Only \cite[Lemma~A.1]{masolomonik2022} depends on the Gaussian distribution: $m\times n$ matrices with i.i.d.\ Gaussian entries of mean $0$ and standard deviation $1/\sqrt{m}$ have the strong $(\varepsilon,\delta)$-JL moment property of \cite[Definition~5]{masolomonik2022} once $m=\Omega(\log(1/\delta)/\varepsilon^{2})$. The other steps use only this property of each matricized core and the independence of the cores, so for Rademacher cores it suffices to prove the same for a random $\matS\in\R^{m\times n}$ with i.i.d.\ entries $\pm1/\sqrt{m}$, for every $n$ and $\varepsilon\in(0,1]$. We derive it from \cite[Theorems~1 and~6]{kanemekanelson2011}.
+
+Fix a unit vector $\vx\in\R^{n}$ and let $Z=\TnormS{\matS\vx}-1$. By \cite[Theorem~1]{kanemekanelson2011}, $\Pr[|Z|\ge t]\le Ce^{-C't^{2}m}$ for $0<t<1/2$, with universal constants $C,C'$, so $\Pr[|Z|\ge t]\le\Pr[|Z|\ge1/3]\le Ce^{-C'm/9}$ for $1/2\le t\le1$. For $t>1$ the event $|Z|\ge t$ is $Z\ge t$, since $Z\ge-1$. Let $q=\lceil t/2\rceil$. Stacking $\matS$ with $q-1$ independent copies of it and scaling by $q^{-1/2}$ gives a $qm\times n$ matrix $\matS'$ with i.i.d.\ entries $\pm1/\sqrt{qm}$ and $\TnormS{\matS'\vx}\ge\TnormS{\matS\vx}/q$. So $Z\ge t$ implies $\TnormS{\matS'\vx}\ge(1+t)/q>2(1+t)/(t+2)>4/3$, as $q<(t+2)/2$ and $t>1$, and \cite[Theorem~1]{kanemekanelson2011} applied to $\matS'$ with deviation $1/3$ gives $\Pr[Z\ge t]\le Ce^{-C'qm/9}\le Ce^{-C'tm/18}$. Thus $\Pr[|Z|\ge t]\le Ce^{-(C'/18)\min\{t,t^{2}\}m}$ for every $t>0$: up to the constant factor $C$, the distribution of $\matS$ is a strong $(n,m)$-JL distribution, as Kane, Meka and Nelson note after \cite[Definition~4]{kanemekanelson2011}. By \cite[Theorem~6]{kanemekanelson2011}, it has the strong JL moment property of that definition, in which their $\varepsilon$ cancels: $\mathbb{E}|Z|^{p}\le\bigl(K\max\{\sqrt{p/m},\,p/m\}\bigr)^{p}$ for every integer $p\ge2$, with a universal constant $K\ge1$. If $m\ge4e^{2}K^{2}\log(1/\delta)/\varepsilon^{2}$, then every integer $p\in[2,\log(1/\delta)]$ satisfies $p\le m$, as $\varepsilon\le1\le K$, so $\mathbb{E}|Z|^{p}\le(K\sqrt{p/m})^{p}\le\bigl(\varepsilon/(2e)\bigr)^{p}\bigl(p/\log(1/\delta)\bigr)^{p/2}$, which is $2^{-p}$ times the bound of \cite[Definition~5]{masolomonik2022}; the other condition there, $\mathbb{E}\TnormS{\matS\vx}=1$, holds because the entries are independent with mean $0$ and variance $1/m$.
+\end{remark}
+\begin{corollary}[{\cite[Corollary 3.2]{masolomonik2022}}]\label[corollary]{rem:tree-sketch}% Lean: for SketchShape.IsTree (at most two endpoints per edge, |V_S| - 1 inner edges, connected,
+% every non-data edge of size m), ordering the cores by decreasing distance from the core of the
+% output edge gives every core row size m. Conversely, a tree-shaped G_S with a linearization of
+% row size m satisfies SketchShape.IsTree (isTree_of_hasRowSizeLinearization). A corollary since
+% 2026-12-04 (it was a remark; the label is unchanged): with every row size r_i = m, the standard
+% deviation 1/sqrt(m) that it assumes is the 1/sqrt(r_i) of prop:ma, so the linearization is the
+% part to prove. In Lean the entry law is part of IsSketchTN (coreLaw mu m), not of this statement.
+% Paper issue (for the authors): the caption of fig:sketch_examples cites this corollary as
+% \Cref{rem:tree-sketch } (a space before the closing brace), which is undefined and prints ??;
+% the caption also concludes accuracy from it, which needs prop:ma and the size condition too.
+\leanref{TensorTreeSketching.TN.SketchShape.IsTree.hasRowSizeLinearization}\leanok
+\leanuses{TN.SketchShape.IsTree, TN.SketchShape.isTree_of_hasRowSizeLinearization}
+The hypothesis of \Cref{prop:ma} holds for every tree-structured $G_S$ with a single sketch dimension in which every inner edge has size $m$ and the entries have standard deviation $1/\sqrt{m}$.
+\end{corollary}
+
+\begin{corollary}\label{cor:k1-gaussian}
+% Lean: proved for Gaussian and Rademacher cores (any mu : CoreDist) on tree-structured sketching
+% TNs (the setting of the prop:ma axiom); graphs with a linearization of row size m that are not
+% trees are not covered (see prop:ma). The formal size condition is
+% m >= C N_E log(2 d_Pi/delta)/eps^2, for every delta in (0,1); for delta < 1/2, as stated here,
+% the stated condition implies it with the constant doubled, since
+% log(2 d_Pi/delta) <= 2 log(d_Pi/delta) when d_Pi/delta >= 2.
+\leanref{TensorTreeSketching.complex_trace_estimation_k1_gaussian}\leanpartial
+\leanuses{complex_trace_estimation_k1, masolomonik_embedding}
+Let $\bigl(G_S,\mu,m,(e_i^{s})_{i\in[N]}\bigr)$ be a graph sketching TN with $\mu$ Gaussian or Rademacher with mean $0$ and standard deviation $1/\sqrt{m}$, $N_E=|V_S|$
+nodes, that has a linearization in which every node has row size $m$
+(\Cref{def:linearization}). Let $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ be a Hermitian
+PSD matrix, and let $\varepsilon\in(0,1]$, $\delta\in(0,1/2)$. If
+\[
+  m\;=\;\Omega\!\left(\frac{N_E\log\!\bigl(d_{\Pi}/\delta\bigr)}{\varepsilon^{2}}\right)
+\]
+then $\matS=\operatorname{mat}(G_S)$ satisfies, with probability at least
+$1-\delta$,
+\[
+  (1-\varepsilon)\trace(\matA)
+  \;\le\;\trace\!\bigl(\matS\matA\matS^{\top}\bigr)
+  \;\le\;(1+\varepsilon)\trace(\matA) .
+\]
+\end{corollary}
+
+\begin{proof}
+Apply \Cref{prop:ma} with failure probability $\delta'=\delta/(2d_{\Pi})$. The
+requirement $m=\Omega\bigl(N_E\log(1/\delta')/\varepsilon^{2}\bigr)$ is, up to a
+constant factor, the stated bound, so $\matS$ is an $(\varepsilon,\delta')$-accurate embedding. The
+conclusion follows from \Cref{thm:k1}.
+\end{proof}
+
+\begin{corollary}\label[corollary]{cor:k-gaussian}
+% Lean: proved for Gaussian and Rademacher cores (any mu : CoreDist) on tree-structured sketching
+% TNs (the setting of the prop:ma axiom); graphs with a linearization of row size m that are not
+% trees are not covered (see prop:ma).
+\leanref{TensorTreeSketching.complex_trace_estimation_k_gaussian}\leanpartial
+\leanuses{complex_trace_estimation_k, masolomonik_embedding}
+Let $\bigl(G_S,\mu,m,(e_i^{s})_{i\in[N]}\bigr)$ be a graph sketching TN with $\mu$ Gaussian or Rademacher with mean $0$ and standard deviation $1/\sqrt{m}$, $N_E=|V_S|$ nodes, that has a linearization in which every node has row size $m$ (\Cref{def:linearization}).
+Let $\matA\in\C^{d_{\Pi}\times d_{\Pi}}$ be a Hermitian PSD matrix, let $k\ge2$, $\varepsilon\in(0,1]$, $\delta\in(0,1)$,
+and $\eta=\trace(\matA)/\Xnorm{\matA}{k}$.
+If
+\[
+  m\;=\;\Omega\!\left(
+%##### CHANGED #####
+    \frac{N_E\,k^{2}\max\{1,\eta^{2}\varepsilon\}}{\varepsilon^{2}}
+%##### END CHANGED #####
+    \bigl(\log d_{\Pi}+\log(k/\delta)\bigr)\right),
+\]
+then the estimator $E_k$  (\ref{eq:estimator}) built from $k$ independent samples $\matS^{(1)},\dots,\matS^{(k)}$ of $G_S$ satisfies, with probability at least $1-\delta$,
+
+\[
+  \bigl|E_{k}-\trace(\matA^{k})\bigr|
+  \;\le\;
+  \varepsilon\,\trace(\matA^{k}) .
+\]
+(For $k\ge2$ the factors $\matS^{(r)}\matA\,\matS^{(r+1)\top}$ are not Hermitian, so $E_k$ is complex in general; the bound is on its modulus deviation, as in \eqref{eq:goal}.)
+\end{corollary}
+\begin{proof}
+Set $\delta'=\delta/(4k\,d_{\Pi}^2)$ and $\varepsilon'=\min\bigl\{\varepsilon/(2\sqrt{2}k),\,(\sqrt{2}k\eta)^{-1}\sqrt{\varepsilon/2}\bigr\}$ as in Eq. \eqref{eq:eps-choice}.
+Up to constant factors, the stated bound on $m$ is therefore the requirement $m=\Omega\bigl(N_E\log(1/\delta')/\varepsilon'^{2}\bigr)$ of \Cref{prop:ma}, so each $\matS^{(r)}$ is an $(\varepsilon',\delta')$-accurate embedding. The claim now follows from \Cref{thm:tracek}.
+\end{proof}
+
+%--------------------------------------------------------------
+% Algorithms
+%--------------------------------------------------------------
+\section{Algorithms}
+\label{sec:algorithms}
+{\color{green} Where exactly do I put that the chosen algorithm is not Kressner. After checking it numerically and costly.}
+For all cases, the input is a symmetric TN
+$\bigl(G_{\tenA},(e_i^{r}),(e_i^{c}),T_0\bigr)$ and a power $k$, and the
+output is the scalar estimate $E_{k}\approx\trace(\matA^{k})$ of Eq.
+\eqref{eq:estimator} where the $(\varepsilon,\delta)$ accuracy is inherited from
+\Cref{thm:k1,thm:tracek}.
+We start with introducing a general framework for a general symmetric TN in Subsection \ref{sec:alg-general}, then we give a possible sketch for the explicit use case for the MPO case in Subsection \ref{sec:alg-mpo}.
+
+\subsection{Sketching Tensor Network Family}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{Illustrations/guy_files/three_sketches.png}
+    \caption{Examples of sketching tensor networks with $N=4$ dangling edges. By \Cref{rem:tree-sketch }, each of the two tree-like sketches on the left is an $(\varepsilon,\delta)$-accurate embedding as long as every inner edge and the output edge have dimension $m$, so \Cref{thm:k1,thm:tracek} apply to them. The Kronecker sketch on the right has one output edge per core, so its sketch dimension is $m^{N}$, while the tree-like structures have sketch dimension $m$.  }
+    \label{fig:sketch_examples}
+\end{figure}
+
+%##### CHANGED #####
+From \Cref{thm:k1,thm:tracek} we obtain that the requirements are fulfilled with various types tensor networks. For a sketching TN $G_S$ that is a graph, we only require a linearization in which every node has row size $m$ (\Cref{def:linearization}), which holds for every tree whose edges not connected to the TN $G_A$ have dimension $m$. This requirement can be fulfilled by several different graph tensor networks (See Fig. \ref{fig:sketch_examples}). 
+%##### END CHANGED #####
+{\color{blue} the next sentence is not good} For our calculations to be efficient, we choose a graph with a single sketch dimension, as explained in Subsection \ref{sec:alg-general}, which leaves us with fewer possibilities.
+
+
+\subsection{A General TN Framework}
+\label{sec:alg-general}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/alg1_walkthrough.png}
+    \caption{An illustration of a the full steps of \Cref{alg:trace} on a small symmetric tree.
+    (a)~7 nodes $\mathcal{A}_1,\dots,\mathcal{A}_7$ with a single internal node $\mathcal{A}_4$, one dangling edge of size $d$ per leaf,
+    bonds of size $D$, and the contraction path
+    $T_0=\bigl(\bigl(\bigl(\bigl(\bigl((\mathcal{A}_1,\mathcal{A}_4),\mathcal{A}_2\bigr),\mathcal{A}_3\bigr),\mathcal{A}_5\bigr),\mathcal{A}_6\bigr),\mathcal{A}_7\bigr)$. We mark the next nodes to contract in green.
+    (b)~The contraction $(\mathcal{A}_1,\mathcal{A}_4)$: only one node
+    carries a dangling edge, so no sketching is needed. (c) The next contraction is between two
+    nodes that both carry dangling edges, so the sketch core
+    $\mathcal{S}_1$ of size $(d,d,m)$ is attached to the two dangling edges,
+    and the sub-TN is contracted in its most cost-efficient
+    pairwise order; each contraction leaves a single dangling edge out of the
+    two. (d)~The contracted sub-TN is a single intermediate (red), the
+    next sketch core $\mathcal{S}_2$ of size $(m,d,m)$ is attached to its
+    $m$ leg and $\mathcal{A}_3$'s dangling edge. (e)~Continuing along the
+    contraction path to get the contracted TN one step before the final contraction. (f)~The final result is the $m\times m$ matrix
+    $\matS\matA\matS^{\top}$.}
+    \label{fig:alg1-walkthrough}
+\end{figure}
+
+{\color{blue} rewrite this paragraph} For a general symmetric TN ($G_\tenA$, $(e_i^{r})_{i\in[N]}$, $(e_i^{c})_{i\in[N]}$, $T_0$), and a given $k\in\N$, we use \Cref{alg:trace} to efficiently calculate our estimator from Eq. \eqref{eq:estimator} at the TN level. 
+We start by sketching each TN $G_\tenA$ to a matrix shaped $m\times m$, we do this by sketching the rows and columns dimensions with a sketch TN $G_S$  that has a  single output sketch dimension. This gives us a matrix shaped $m\times m$  then we work at the matrix level by multiplying each matrix and calculating the trace of the final matrix.
+
+For a general symmetric TN $\bigl(G_{\tenA},(e_i^{r})_{i\in[N]},(e_i^{c})_{i\in[N]},T_0\bigr)$ and $k\in\N$, \Cref{alg:trace} evaluates the estimator (Eq. \eqref{eq:estimator}) at the TN level (see fig {\color{red} XX}). The sketch is applied during the data contraction path rather than formed explicitly. Whenever a contraction of $T_0$ would leave two dangling row (respectively column) edges on its output, a sketching random tensor merges them into a single sketch leg of size $m$. Every such merge realizes a unique node of the common dimension tree $T_D$, and the tensor placed there is keyed by that dimension tree node together with a sample index. It is drawn at its first occurrence and reused at its second. This realizes the shared randomness of Eq. \eqref{eq:estimator}. Each replica thus contracts to a matrix $\matM_i=\matS^{(i)}\matA\matS^{(i+1)\top}\in\C^{m\times m}$, and $E_k=\trace(\matM_1\cdots\matM_k)$.
+%[Note for Haim: Didn't understand the problems with the algroithm]
+
+\paragraph{Node Sketch Tensors.}
+For each internal node $t\in T_D$  for $T_D$ being the dimension tree (\Cref{def:dimtree}), and each sample index $s\in[k]$ we associate an
+order-$3$ tensor $\tenS_t^{(s)}$ with i.i.d.\ Gaussian (or Rademacher) with mean $0$ and standard deviation $1/\sqrt{m}$ entries. Two legs match the two dangling legs merged at $t$, and the third, of size $m$, replaces them. Each $\tenS_t^{(s)}$ is drawn at its first use and reused afterwards, with the cyclic identification
+$\tenS_t^{(k+1)}:=\tenS_t^{(1)}$.
+
+\begin{algorithm}[H]
+\caption{Sketched Estimation of $\trace(\matA^{k})$ (general symmetric network)}
+\label{alg:trace}
+% Lean: TN.alg1Output is Algorithm 1 with the cheapest local order (TN.output: any local order).
+% Line 3 is modelled without reshaping: a core takes one mode per co-located leg, a bijective
+% re-indexing that changes neither A, nor the law of the sample, nor E_k.
+\leanref{TensorTreeSketching.TN.alg1Output}\leanok
+\leanuses{TN.output, TN.exec, TN.present, TN.cheapestLoc, TN.cheapestLoc_min, TN.replica, TN.tdShape}
+\begin{algorithmic}[1]
+\STATE \textbf{Input:} symmetric tensor network $\bigl(G_{\tenA},(e_i^{r}),(e_i^{c}),T_0\bigr)$ with common dimension tree $T_D$; power $k$; sketch size $m$.
+\STATE \textbf{Output:} estimate $E_k$ of $\trace(\matA^{k})$.
+\STATE \emph{Reshape} co-located dangling legs, so every vertex carries at most one dangling row leg and one dangling column leg.
+\FOR{$r=1,\dots,k$}
+  \FOR{each contraction $(U_i,V_i)$ of $T_0$ on a fresh replica of $G_{\tenA}$}
+    \IF{both inputs carry a dangling row leg, realizing node $t\in T_D$}
+      \STATE connect a sketching tensor $\tenS_t^{(r)}$ to the two row legs
+    \ENDIF
+    \IF{both inputs carry a dangling column leg, realizing node $t'\in T_D$}
+      \STATE connect a sketching tensor $\tenS_{t'}^{(r+1)}$ to the two column legs
+    \ENDIF
+    \STATE contract the resulting sub TN of $2$--$4$ nodes, choosing the cheapest contraction order
+  \ENDFOR
+  \STATE the replica contracts to $\matM_r\in\C^{m\times m}$
+\ENDFOR
+\STATE $\matM\gets\matM_1\matM_2\cdots\matM_k$
+\STATE $E_k\gets\trace(\matM)$
+\RETURN $E_k$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{lemma}[Correctness of \Cref{alg:trace}]\label[lemma]{lem:correct}
+% Lean: claims 1 and 2 for every symmetric TN and every valid local contraction order (the
+% cheapest in particular); claim 3 for Gaussian and Rademacher cores (any mu : CoreDist; prop:ma,
+% rem:rademacher). Claim 3, k = 1: the formal size condition is m >= C N_E log(2 d_Pi/delta)/eps^2,
+% for every delta in (0,1). The m of claim 3 is that of cor:k1-gaussian, whose delta < 1/2 excludes
+% the corner d_Pi = 1, delta -> 1, and there the stated condition implies the formal one (hence
+% ok here; the explicit k = 1 bound of lem:mpop-correct is claimed for every delta in (0,1), hence
+% partial there). If the dimension tree has no internal node (e.g. N = 1), Algorithm 1 places no
+% sketch and returns Tr(A^k) exactly (output_noSketch). In the proof, "each t_i is realized by
+% exactly two of the |V_A|-1 contractions" should read "by one contraction on each side, possibly
+% the same one" (for an MPO they always coincide). The proof's last step (the sketching TN on T_D
+% is a tree, so by rem:tree-sketch the corollaries apply) is TN.tdMat_isSketchTN: in Lean the
+% corollaries are stated for tree-structured sketches.
+\leanref{TensorTreeSketching.TN.alg1Output_eq_estimator}\leanok
+\leanref{TensorTreeSketching.TN.alg1_claim2}\leanok
+\leanref{TensorTreeSketching.TN.alg1Output_guarantee_one}\leanok
+\leanref{TensorTreeSketching.TN.alg1Output_guarantee}\leanok
+\leanref{TensorTreeSketching.TN.output_noSketch}\leanok
+\leanuses{TN.replicaMatrix_eq, TN.replica_mat, TN.exec_isContractionTree, TN.exec_constrained_tree, TN.tdMat_isSketchTN, complex_trace_estimation_k1_gaussian, complex_trace_estimation_k_gaussian}
+The output of \Cref{alg:trace} is exactly the estimator $E_{k}$ of Eq.
+\eqref{eq:estimator} and the contraction tree executed by \Cref{alg:trace} is constrained on
+$T_0$ (\Cref{def:constrained}). In particular. For $m$ as in \Cref{cor:k1-gaussian} ($k=1$) or \Cref{cor:k-gaussian} ($k\ge2$), it satisfies
+the $(\varepsilon,\delta)$ guarantee \eqref{eq:goal}.
+\end{lemma}
+\begin{proof}
+
+We count what the algorithm does on a single replica. The
+contraction path $T_0$ consists of $|V_{\tenA}|-1$ contractions. The
+dimension tree $T_D$ (\Cref{def:dimtree}) has $N$ leaves - the
+singletons $\{e_i\}$, $i\in[N]$ - and, being a full binary tree,
+exactly $N-1$ internal nodes; we denote them $t_1,\dots,t_{N-1}$, each
+a subset of $[N]$ formed by merging its two children. Since the row and
+the column dimension trees of $T_0$ are both equal to $T_D$
+(\Cref{def:symtn}), each node $t_i$ is realized by exactly two of the
+$|V_{\tenA}|-1$ contractions: one merging the operands that carry the
+row edges of its children, and one merging those that carry their
+column edges. These $2(N-1)$ contractions are precisely the ones at
+which \Cref{alg:trace} places sketch tensors; all remaining
+contractions involve data tensors only.
+
+The sketch tensors are $\tenS_i^{(r)}$ for $i\in[N-1]$ and $r\in[k]$
+(cyclically, $\tenS_i^{(k+1)}:=\tenS_i^{(1)}$): the tensor
+$\tenS_i^{(r)}$ is the order-3 tensor of sample $r$ associated with the
+node $t_i$, with two input legs keyed by the two children of $t_i$ and
+one output leg of size $m$. On replica $r$, the algorithm places
+$\tenS_i^{(r)}$ at the row-side contraction realizing $t_i$ and
+$\tenS_i^{(r+1)}$ at the column-side one.
+
+Since the input legs are keyed by the children of $t_i$, connecting a
+sketch tensor leaves no freedom: each leg meets the data legs (if the
+child is a leaf) or the output leg (if the child is a node $t_j$, whose
+tensor was placed earlier along $T_0$) of \emph{its} child - on the
+row side through the child's row edges, and on the column side, for the
+same leg of the tensor with the same key, through the child's column
+edges. The correspondence between the two sides is well defined because
+the two dimension trees are equal \emph{as trees labeled by edge-index
+sets}. Consequently the row-side placements of replica $r$ assemble the
+sample $G_S^{(r)}$ of the sketching TN built on $T_D$,
+attached to $(e_i^{r})_{i\in[N]}$, and the column-side placements
+assemble the sample $G_S^{(r+1)}$ - the same tensors, connected the
+same way - attached to $(e_i^{c})_{i\in[N]}$
+(\Cref{def:sketching-tn}). The two attachments realize
+$\matS^{(r)}=\operatorname{mat}\bigl(G_S^{(r)}\bigr)$ acting on the rows and
+$\matS^{(r+1)\top}$ acting on the columns, so replica $r$ contracts to
+$\matM_r=\matS^{(r)}\matA\,\matS^{(r+1)\top}$, and the output
+$E_k=\trace(\matM_1\cdots\matM_k)$ is exactly the estimator
+\eqref{eq:estimator}.
+Moreover, each local contraction of nodes contains exactly one step
+merging the operand containing $U_i$ with the operand containing $W_i$, and
+at that step $\hat U\cap V_{\tenA}=U_i$ and $\hat W\cap V_{\tenA}=W_i$ getting
+the executed contraction tree is constrained on $T_0$.
+Finally the sketching TN built on $T_D$ is a tree with a single sketch dimension whose inner edges all have size $m$, so by \Cref{rem:tree-sketch} \Cref{cor:k1-gaussian,cor:k-gaussian} apply to it.
+\end{proof}
+
+\subsubsection{The MPO case}
+\label{sec:alg-mpo}
+{\color{blue} 2 subsections with the same name}
+%[Note for Haim: You wanted to change the location or change in general the description]
+\paragraph{Physical origin: the reduced density matrix.}
+We wish to solve a specific problem in quantum many-body physics and quantum information \cite{vidal2003,schollwock2011,oseledets2011tt}  {\color{red} + cite exactly like Raphael which sites Noa also + cite my founded Entanglement R´enyi entropies in holographic theories.}
+Consider a quantum state $\vpsi\in\C^{d^{N_A}}\kronprod\C^{d^{N_{\overline{A}}}}$ describing
+two interacting subsystems $A$  and $\overline{A}$ with $N_A$  and $N_{\overline{A}}$  sites respectively where we assume for simplicity that each sites local dimension is $d$. 
+The state of the subsystem $A$ alone is captured by the \emph{reduced density matrix} (RDM) defined
+\[
+  \vrho_A=\trace_{\overline{A}}(\vpsi\vpsi^{*})\in\C^{d^{N_A}\times d^{N_A}},
+\]
+We wish to calculate the R\'enyi moments as measures of entanglement defined as:
+\begin{equation}
+    R_k:=Tr(\vrho_A^k)
+\end{equation}
+We will focus this algorithm when our state is a one-dimensional spin system with $N=N_A+N_{\overline{A}}$  sites where each site's physical dimension is $d$. Thus, our vector is $\vpsi\in\C^{d^{N}}$. Avoiding storing the entire exponentially large vector in memory, we  write the system in TN form.
+\\
+A \emph{matrix product state} (MPS) represents a vector
+$\vpsi\in\C^{d^{N}}$ on $N$ sites by $N-2$ order-$3$ cores
+$\tenB_{i}\in\C^{\chi\times d\times\chi}$, $i=2,\dots,N-1$, and boundary
+cores $\tenB_{1},\tenB_{N}\in\C^{d\times\chi}$, each core carrying one
+dangling  physical index of dimension $d$; the non-dangling
+\emph{bond} indices, of dimension $\chi$, are summed (see \Cref{fig:mps-mpo-mpop}(a)):
+\begin{equation}\label{eq:mps-def}
+  \vpsi=\vectorize\bigl(\tenB_{1}\ctrprod\tenB_{2}\ctrprod\cdots\ctrprod\tenB_{N}\bigr).
+\end{equation}
+
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{Illustrations/mps_mpo_mpop.png}
+\caption{(a) an MPS with physical dimension $d$  and bond dimension $\chi$ with its complex conjugate (b) An MPO created by taking each MPS site and using a Kronecker operation site by site ; (c) the MPO power:
+$k$ stacked copies. Dangling legs have dimension $d$, bonds dimension $D$. When merging column by column, we are left with the bond dimension of $D^k$.}
+\label{fig:mps-mpo-mpop}
+\end{figure}
+
+A \emph{matrix product operator} (MPO) 
+represents a matrix $\matA\in\C^{d^{N}\times d^{N}}$ on $N$ sites by $N-2$
+order-$4$ cores $\ten{A}_i\in\C^{D\times d\times d\times D}, i=2,...,N-1$ per site and $A_1,A_N\in\C^{d\times d\times D}$, each
+carrying 2 dangling dimensions with dimension $d$, called the physical index, one for the rows and one for the columns dimensions. The remaining dimensions, non-dangling edges, for each tensor are called the bond indices, and for simplicity we assume that they are dimension $D$ (see \Cref{fig:mps-mpo-mpop}(b)).
+The entries of $\matA$ are
+% Lean: Alg2.mpoMat, Alg2.mpoMat_apply
+\begin{equation}\label{eq:mpo-def}
+  \matA=\operatorname{SymMat}\bigl(\tenA_{1}\ctrprod\tenA_{2}\ctrprod\cdots\ctrprod\tenA_{N}\bigr),
+\end{equation}
+\\
+A \emph{matrix product operator power} (MPOP) represents a matrix
+$\matA^{k}\in\C^{d^{N}\times d^{N}}$ where $\matA^{k}$ is itself an MPO. The
+multiplication acts site by site, at each site $n$ the column physical
+index of one copy is contracted with the row physical index of the next,
+while the $k$ bond indices stack into one merged bond
+\cite{schollwock2011,hubig2017mpo} (see \Cref{fig:mps-mpo-mpop}(c)).
+
+In our case, we obtain an MPO with the nodes from the MPS: represent the projector
+$\vpsi\vpsi^{*}$ by stacking two copies of the MPS from Eq.\eqref{eq:mps-def} - the copy of $\vpsi$ with its physical legs facing upwards, and the
+complex-conjugated copy with its physical legs facing downwards. Reading the stacked pair site by site, the two cores at each site form a single order-$4$ core with one
+upward physical leg (a row index), one downward physical leg (a column
+index), and the two bond pairs merged into one bond of dimension
+$\chi^{2}$. Mathematically, we use a Kronecker product per site, i.e. each MPO site is comprised of $\tenA_i=\tenB_i\kronprod \tenB_i^*$.
+Comparing with Eq. \eqref{eq:mpo-def}, the network
+$\vpsi\vpsi^{*}$ is exactly an MPO with bond dimension $D=\chi^{2}$. The partial trace then
+becomes a network operation, $\trace_{B}$ contracts each upward leg with
+the downward leg beneath it on the sites of $\overline{A}$, and what remains is the
+RDM $\vrho_{A}$, an MPO on the $N_{A}$ sites of $A$, still of bond
+dimension $\chi^{2}$.  Now we have our RDM $\vrho_A$ in MPO form. To compute the higher moments $\trace(\vrho_A^{k})$ we simply stack $k$ copies of this MPO, which gives the MPOP (MPO power) of \Cref{fig:mps-mpo-mpop}(c).
+
+
+
+\subsubsection{The MPO case}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/mpo_walkthrough.png}
+    \caption{An illustration of the steps of \Cref{alg:mpop} for an MPOP.
+        (a)~The input: an MPO with $N$ sites, physical dimension $d$ and bond
+    dimension $D$, together with the power $k$; each of the $k$ replicas of
+    the estimator \eqref{eq:estimator} is contracted along the trivial
+    left-to-right path
+    $T_0=\bigl(\bigl((\tenA_1,\tenA_2),\tenA_3\bigr),\dots,\tenA_N\bigr)$.
+    (b)~A single copy $r\in[k]$, the first contraction of $T_0$ acts on
+    $\tenA_1,\tenA_2$ (green), so the sketch cores $\tenS_1^{(r)}$ (rows,
+    above) and $\tenS_1^{(r+1)}$ (columns, below), each of shape
+    $(d,d,m)$, are attached to their dangling physical legs.
+    (c)~These four tensors contract to a single intermediate (red) of shape
+    $(m,m,D)$. The explicit contraction is given in \cref{fig:mpo-gadget-contraction} 
+    (d)~The sweep continues site by site, progressing the contraction and at the last step the carried
+    red intermediate meets $\tenA_N$, joined by the cores $\tenS_{N-1}^{(r)}$
+    and $\tenS_{N-1}^{(r+1)}$, now of shape $(m,d,m)$.
+    (e)~The copy is fully contracted to the matrix
+    $\matM_r=\matS^{(r)}\matA\,\matS^{(r+1)\top}\in\C^{m\times m}$.
+    (f)~We run steps (b)-(e) $k$ times, with the $k$  samples of $\tenS$ to get the $k$ matrices that are multiplied and the trace closes the chain
+    (curved edge), returning $E_k=\trace(\matM_1\cdots\matM_k)$.}
+    \label{fig:mpo-walkthrough}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/mpo_gadget_contraction.png}
+    \caption{One iteration of the inner loop of \Cref{alg:mpop}, step by step.
+    (a)~The carried intermediate (red) of shape $(m,m,D)$, the MPO core
+    $\tenA_{n+1}$, and the sketch cores
+    $\tenS_{n}^{(r)},\tenS_{n}^{(r+1)}$ of shape $(m,d,m)$.
+    (b)~Contracting the intermediate with $\tenS_{n}^{(r)}$ over their
+    shared edge of size $m$ costs $dDm^{3}$.
+    (c)~Absorbing $\tenA_{n+1}$ over the shared edge pair $(D,d)$ costs
+    $d^{2}D^{2}m^{2}$.
+    (d)~Contracting $\tenS_{n}^{(r+1)}$ over the shared pair $(m,d)$
+    costs $dDm^{3}$, returning the new carried intermediate, again of
+    shape $(m,m,D)$. The total cost of the iteration is
+    $2dDm^{3}+d^{2}D^{2}m^{2}$.}
+    \label{fig:mpo-gadget-contraction}
+\end{figure}
+We now instantiate \Cref{alg:mpop} for a TN given as an MPO . The algorithm takes as input an MPO with $N$ sites, physical dimension $d$, and bond
+dimension $D$, and computes the estimator $E_k$ of Eq. \eqref{eq:estimator},  see\cref{fig:mpo-walkthrough}.
+We adopt the trivial contraction path, the network is contracted from left
+to right, i.e., $N-1$ contractions over the $N$ site columns.
+\Cref{alg:trace} attaches to each such contraction two order-$3$ sketch
+cores, one above and one below the MPO core, so each step contracts
+four tensors, see \cref{fig:mpo-gadget-contraction}.
+It remains to fix the order of this four-tensor contraction, which we choose based on the parameters.
+We choose our contraction order for these $4$  tensors assuming the optimal contraction path. 
+
+
+\begin{algorithm}[H]
+\caption{Sketched Estimation of $\trace(\matA^{k})$ (MPO)}
+\label{alg:mpop}
+% Lean: Alg2.output is Algorithm 1 (TN.output) on the MPO network (Alg2.mpoNet, built with mkTN),
+% the left-to-right path T_0 (Alg2.T0_eq) and Algorithm 2's local order (Alg2.localOrder): line 6
+% ((A_1 A_2) S_1^(r)) S_1^(r+1) at the first step, line 9 ((W S_n^(r)) A_{n+1}) S_n^(r+1) in the
+% loop, line 11 ((W A_N) S_{N-1}^(r)) S_{N-1}^(r+1) at the last step. The executed tree is lines
+% 5-11 literally (Alg2.execStep_zero, Alg2.execStep_succ, Alg2.execStep_last), and each replica is
+% evaluated along it (Alg2.replicaMatrix_eq_evalTree). The sketch is a sample of the sketching TN
+% on T_D, the chain S_1 (d,d,m), S_n (m,d,m); S_1 carries the legs of A_1 AND A_2 (line 5 names
+% A_1 only; Alg2.edgesAt_sNode_zero).
+\leanref{TensorTreeSketching.Alg2.output}\leanok
+\leanuses{TN.output, Alg2.localOrder, Alg2.execStep_zero, Alg2.execStep_succ, Alg2.execStep_last, Alg2.T0_eq, Alg2.replicaMatrix_eq_evalTree}
+\begin{algorithmic}[1]
+\STATE \textbf{Input:} MPO cores $\tenA_i$, $i\in[N]$; power $k$; sketch size $m$.
+\STATE \textbf{Output:} estimate $E_k$ of $\trace(\matA^{k})$.
+\STATE \emph{Sampling convention:} each sketch core $\tenS_n^{(s)}$ is drawn i.i.d.\ Gaussian or Rademacher with with mean $0$ and standard deviation $1/\sqrt{m}$ at its first occurrence and reused at its second occurrence. $\matS^{(k+1)}:=\matS^{(1)}$.\FOR{$r=1,\dots,k$}
+  \STATE connect sketch cores $\tenS_1^{(r)}$ and $\tenS_1^{(r+1)}$ to the row and column legs of $\tenA_1$
+ \ \STATE $\ten{W}\gets\bigl((\tenA_1\cdot\tenA_2)\cdot\tenS_1^{(r)}\bigr)\cdot\tenS_1^{(r+1)}$
+  \FOR{$n=2,\dots,N-2$}
+    \STATE connect sketch cores $\tenS_n^{(r)}$ and $\tenS_n^{(r+1)}$ to the row and column legs of $\tenA_{n+1}$
+    \STATE $\ten{W}\gets\bigl((\ten{W}\cdot\tenS_n^{(r)})\cdot\tenA_{n+1}\bigr)\cdot\tenS_n^{(r+1)}$
+  \ENDFOR
+    \STATE $\matM_r\gets\bigl((\ten{W}\cdot\tenA_N)\cdot\tenS_{N-1}^{(r)}\bigr)\cdot\tenS_{N-1}^{(r+1)}$
+\ENDFOR
+\STATE $\matM\gets\matM_1\matM_2\cdots\matM_k$
+\STATE $E_k\gets\trace(\matM)$
+\RETURN $E_k$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{lemma}[Correctness of \Cref{alg:mpop}]\label{lem:mpop-correct}
+% Lean: the three claims are instances of Algorithm 1's theorems (lem:correct) for the MPO with T_D
+% the caterpillar (N_E = N - 1, Alg2.card_internals_TD) and d_Pi = d^N (Alg2.card_multiIndex);
+% A = SymMat(A_1 * ... * A_N) is computed from the network, with explicit entries Alg2.mpoMat_apply
+% (eq:mpo-def).
+\leanref{TensorTreeSketching.Alg2.output_eq_estimator}\leanok
+\leanref{TensorTreeSketching.Alg2.execTree_constrained}\leanok
+% Lean: the guarantee is proved for i.i.d. Gaussian or Rademacher cores (any mu : CoreDist) with
+% no further hypothesis (the sketch chain is a tree-structured sketching TN, Alg2.skMat_isSketchTN).
+% For k = 1 the formal size condition is m >= C (N-1) log(2 d^N/delta)/eps^2, for
+% every delta in (0,1). The k = 1 bound stated here is claimed for every delta in (0,1) (eq:goal)
+% and fails in the corner d = 1, delta -> 1 (a chain of Gaussian cores with m = 1); with
+% delta < 1/2, as in cor:k1-gaussian, or with d >= 2, it implies the formal one up to a constant.
+\leanref{TensorTreeSketching.Alg2.output_guarantee_one_iid}\leanpartial
+\leanref{TensorTreeSketching.Alg2.output_guarantee_iid}\leanok
+\leanuses{TN.output_eq_estimator, TN.exec_isContractionTree, TN.exec_constrained, TN.output_guarantee_one, TN.output_guarantee, Alg2.output_guarantee_one, Alg2.output_guarantee, TN.tdMat_isSketchTN, Alg2.isSymShape, Alg2.dimTree_row, Alg2.card_internals_TD, Alg2.edgesAt_sNode_zero, Alg2.edgesAt_sNode_succ, Alg2.localOrder_ok, Alg2.replica_eq, Alg2.skMat_isSketchTN, Alg2.mpoMat_apply, complex_trace_estimation_k1_gaussian, complex_trace_estimation_k_gaussian}
+Given an MPO \eqref{eq:mpo-def} with parameters $N,d,D$ whose matricization is
+PSD, and $k\ge1$: the output of \Cref{alg:mpop} is exactly
+the estimator $E_k$ of Eq. \eqref{eq:estimator} and the executed contraction tree is constrained on the
+left-to-right path $T_0$ (\Cref{def:constrained}). It satisfies the $(\varepsilon,\delta)$ guarantee of Eq. \eqref{eq:goal} with the following sketch size. For $k=1$ we use
+\[
+  m=\Omega\!\left(\frac{N\bigl(N\log d+\log(1/\delta)\bigr)}{\varepsilon^{2}}\right),
+\]
+and for $k\ge2$
+\[
+  m=\Omega\!\left(\frac{N\,k^{2}\max\{1,\eta^{2}\varepsilon\}}{\varepsilon^{2}}\bigl(N\log d+\log(k/\delta)\bigr)\right).
+\]
+with $\eta=\trace(\matA)/\Xnorm{\matA}{k}$,
+\end{lemma}
+\begin{proof}The sketch assembled by \Cref{alg:mpop} (For example, Fig. \ref{fig:mpo-e2}) is a sample of the sketching TN (\Cref{def:sketching-tn}).
+The sketch has $N_E=N-1$ cores and $d_{\Pi}=d^{N}$, so $\log d_{\Pi}=N\log d$, and \Cref{cor:k1-gaussian} ($k=1$) and \Cref{cor:k-gaussian} ($k\ge2$) give exactly the two bounds on $m$ in the statement.
+Finally, \Cref{alg:mpop} is the instantiation of \Cref{alg:trace} on the
+trivial left-to-right contraction path, so by \Cref{lem:correct} each
+replica contracts to $\matM_r=\matS^{(r)}\matA\,\matS^{(r+1)\top}$ and the output is exactly the estimator from Eq. \eqref{eq:estimator}, the
+$(\varepsilon,\delta)$ accuracy therefore transfers unchanged. 
+By the same lemma, the executed contraction tree is constrained on the
+left-to-right path $T_0$ (\Cref{def:constrained}).
+\end{proof}
+\begin{lemma}[Computational cost of \Cref{alg:mpop}]\label{lem:mpop-cost}
+% Lean: the cost of the contraction tree that Algorithm 1 executes on the MPO with Algorithm 2's
+% local order (Alg2.execTree, the tree each replica is evaluated along), in the replica network
+% TN.replicaShape (the path cost of def:cpath, dangling edges included). replicaCost_eq is the
+% exact itemized cost of the proof: the first step d^4 D^2 + d^4 D m + d^2 D m^2, N-3 loop
+% iterations at 2 d D m^3 + d^2 D^2 m^2 each, the last step d^2 D m^2 + d^2 m^3 + d m^3.
+% totalCost_le is the
+% O-bound with constant 2 under the lemma's hypotheses m >= d, D >= d and k >= 1 (k >= 1 is stated
+% since 2026-11-23; for k = 0 no constant works: Alg2Cost.exists_not_totalCost_le_of_power_eq_zero);
+% the lemma's d >= 1 is not needed. As in the proof, the first step costs at
+% most two loop iterations and the last step at most one (Alg2Cost.firstStep_le,
+% Alg2Cost.lastStep_le, Alg2Cost.replicaCost_le). Without D >= d no constant works, even with
+% D >= 1 (Alg2Cost.exists_not_totalCost_le_of_bond_lt; D = 0 < d is a case of D < d). The gloss
+% "polynomial in d,D,N,k, and m" is the bound itself; "fulfilling the efficiency requirement of
+% sec:problem" is not formalized: that requirement asks for polynomial in N, d, k, eps, delta, so it
+% also needs m polynomial in those, and for k >= 2 the sizes of lem:mpop-correct grow like eta^2,
+% which can be exponential in N.
+\leanref{TensorTreeSketching.Alg2Cost.replicaCost_eq}\leanok
+\leanref{TensorTreeSketching.Alg2Cost.totalCost_le}\leanpartial
+\leanuses{TensorNetworks.Shape.treeCost, TN.replicaShape, Alg2.execTree, Alg2.replicaMatrix_eq_evalTree, TN.replicaShape_modes_exec, TensorNetworks.Shape.modes_union_of_graph, Alg2Cost.treeCost_execTree, Alg2Cost.firstStep_le, Alg2Cost.lastStep_le, Alg2Cost.replicaCost_le, contractCost_matMul, Alg2Cost.exists_not_totalCost_le_of_bond_lt, Alg2Cost.exists_not_totalCost_le_of_power_eq_zero}
+The total computational cost of \Cref{alg:mpop} on an MPOP \eqref{eq:mpo-def}
+with parameters $N,d,D$, power $k\ge1$ and sketch size $m\ge d$, with $D\ge d\ge 1$, is\[
+  O\!\bigl(kN(\,dD\,m^{3}\;+\;\,d^{2}D^{2}m^{2})\;+\;k\,m^{3}\bigr),
+\]
+i.e. polynomial in $d,D,N,k$, and $m$ fulfilling the
+efficiency requirement of \Cref{sec:problem}.
+\end{lemma}
+\begin{proof}
+All costs follow \Cref{def:contraction}. 
+For a single replica $r\in[k]$ the algorithm executes:
+\begin{itemize}
+\item The first step,
+  $\bigl((\tenA_1\cdot\tenA_2)\cdot\tenS_1^{(r)}\bigr)\cdot\tenS_1^{(r+1)}$:  \[
+        d^{4}D^{2}+d^{4}D\,m+d^{2}D\,m^{2}.
+  \]
+\item $N-3$ loop iterations,
+  $\bigl((\ten{W}\cdot\tenS_n^{(r)})\cdot\tenA_{n+1}\bigr)\cdot\tenS_n^{(r+1)}$
+  (\Cref{fig:mpo-gadget-contraction}):
+  \begin{itemize}
+  \item $\ten{W}\cdot\tenS_n^{(r)}$: $dD\,m^{3}$,
+  \item $\cdot\,\tenA_{n+1}$: $d^{2}D^{2}m^{2}$,
+  \item $\cdot\,\tenS_n^{(r+1)}$: $dD\,m^{3}$,
+  \end{itemize}
+  so each iteration costs $2dD\,m^{3}+d^{2}D^{2}m^{2}$.
+\item The last step,
+    $\bigl((\ten{W}\cdot\tenA_N)\cdot\tenS_{N-1}^{(r)}\bigr)\cdot\tenS_{N-1}^{(r+1)}$:
+  \[
+        d^{2}D\,m^{2}+d^{2}m^{3}+d\,m^{3}.
+  \]
+\end{itemize}
+Since $d\le D$ and $d\le m$, the first step costs at most two loop iterations and the last step at most one loop iteration, so one replica costs $O\!\bigl(N(dD\,m^{3}+d^{2}D^{2}m^{2})\bigr)$.
+Running the full loop for the $k$ replicas and then multiplying $\matM_1\cdots\matM_k$ at $(k-1)m^{3}$,
+and taking the trace at $m$ gives the stated total.
+\end{proof}
+
+%--------------------------------------------------------------
+% Experiments
+%--------------------------------------------------------------
+\section{Numerical Experiments}
+\label{sec:experiments}
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.5}
+\begin{tabular}{l|c|c}
+\hline
+ & total for $E_k$, $k\ge2$ & Cost with plugged in theory \Cref{cor:k-gaussian}\\
+\hline
+\Cref{alg:mpop} & $O\!\bigl(kN(dD\,m^{3}+d^{2}D^{2}m^{2})+km^{3}\bigr)$ & $O\!\Bigl(\dfrac{k^{7}N^{4}\gamma^{3}\bigl(N\log d+\log(k/\delta)\bigr)^{3}}{\varepsilon^{6}}\Bigr)$\\[2.2ex]
+\cite[Algorithm~1]{masolomonik2022} & $O\!\bigl(kN(dD\,m^{3}+d^{2}D^{2}m^{2}+d\,m^{7/2})+km^{3}\bigr)$ & $O\!\Bigl(\dfrac{k^{8}N^{9/2}\gamma^{7/2}\bigl(N\log d+\log(k/\delta)\bigr)^{7/2}}{\varepsilon^{7}}\Bigr)$\\[2.2ex]
+open TT \cite[Cor.~3.2]{masolomonik2022} & $O\!\bigl(kN(dD\,m^{3}+d^{2}D^{2}m^{2})+km^{3}\bigr)$ & $O\!\Bigl(\dfrac{k^{7}N^{4}\gamma^{3}\bigl(N\log d+\log(k/\delta)\bigr)^{3}}{\varepsilon^{6}}\Bigr)$\\
+\hline
+\end{tabular}
+\caption{Contraction cost of three sketching tensor networks with the embedding property, eligible for \Cref{thm:tracek}, for $k\ge2$. Right column: the sketch size of \Cref{cor:k-gaussian} substituted, with $d,D=O(1)$ and $\gamma:=\max\{1,\eta^{2}\varepsilon\}$.}
+\label{tab:mpop-cost}
+\end{table}
+
+\subsection{Choosing the sketch numerically.}
+\Cref{thm:tracek} accepts any sketch with the per-vector embedding property, so several different sketching tensor networks all reach the required $(\varepsilon,\delta)$ guarantee with the logarithmic dependence on $\delta$; \Cref{tab:mpop-cost} lists three of them. The first is our sketching TN as constructed in \Cref{alg:mpop}. The second is the tensor network created in \cite[Algorithm~1]{masolomonik2022} but adapted to our algorithm. Each dangling edge is connected to a sketching tensor network that takes it from dimension $d\to m$ and each couple of dangling edges are connected with a gadget as described in their paper. The third is the tensor train of \cite[Corollary~3.2]{masolomonik2022} and \cite{bujanovic2026tt}, one core per site with every edge of size $m$ and the output edge on the last core.
+In all cases we sketch our given tensor network to an $m\times m$  matrix.
+The theory does not single one out, the sketch sizes it prescribes are sufficient, not necessary, and the constants differ. We therefore first race the three candidates on the MPO case of \Cref{sec:alg-mpo}, the reduced density matrix of the XX chain. Every candidate contracts its block $\matS^{(r)}\matA\matS^{(r+1)\top}$ by one left-to-right sweep over the sites in its cost-optimal pairwise order, found by exhaustive search over all orders of one sweep step. See \Cref{tab:mpop-cost} that gives the resulting costs.
+
+We take $d=2$, $D=9$, $k=4$ and sketch size $m=2N_A$. One run averages $1000$ samples of $E_k$, and every point is repeated in $10$ independent runs; see \Cref{fig:candidate-search}.
+
+Our sketch and the open tensor train have the same cost and the same error. The sketch of \cite[Algorithm~1]{masolomonik2022} has a larger error at most sizes and a higher cost, with a gap that grows with $N_A$. We therefore use \Cref{alg:mpop} in the rest of the experiments.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{Illustrations/candidate_search.png}
+    \caption{The three sketches on the XX chain, $k=4$, $D=9$, $m=2N_A$. Top: relative error of the mean of $1000$ samples; the marker is the mean of $10$ runs and the box shows the runs. Bottom: contraction cost of one run. ``solomonik'' is \cite[Algorithm~1]{masolomonik2022}, "open\_tt'' is the tensor train of \cite[Corollary~3.2]{masolomonik2022} and the dotted line is the cost bound from the proof of \Cref{lem:mpop-cost}, evaluated at $m=2N_A$.}
+    \label{fig:candidate-search}
+\end{figure}
+
+\subsection{XX Model}
+We test how the error and the cost of \Cref{alg:mpop} depend on $N_A$, $k$ and $\eta$,  on the reduced density matrix of the XX chain. Each parameter is swept twice with all the others fixed: once with a fixed sketch size $m=16$, and once with $m$ growing as in \Cref{cor:k-gaussian} , $m\propto N_A^{2}$, $m\propto k^{2}$ and. One run averages $1000$ samples, and every point is repeated in $10$ runs.
+
+With a fixed $m$ the error grows with $N_A$ and with $k$. With $m$ chosen by the theory the error does not grow with $N_A$ or with $k$, at a polynomial contraction cost. By \Cref{lem:mpop-cost} the cost of one sample is proportional to $N_A\,k\,m^{3}$, for a fixed $m$ it is therefore linear in $N_A$ and in $k$, and once $m$ itself grows like $N_A^{2}$ or like $k^{2}$ the cost grows like $N_A^{7}$ or like $k^{7}$, which is the growth we measure.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/param_sweeps.png}
+    \caption{Error (top of each pair) and cost of one sample (bottom) of \Cref{alg:mpop}, as a function of $N_A$ and $k$ . Left: fixed $m=16$. Right: $m$ scaled as in \Cref{cor:k-gaussian}; the labels give $m$. The line is the mean of $10$ runs and the band is one standard deviation.}
+    \label{fig:param-sweeps}
+\end{figure}
+Add eps/delta exp text here.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/eps_delta.png}
+    \caption{The smallest sketch size $m$ for which \Cref{alg:mpop} reaches the $(\varepsilon,\delta)$ guarantee, on the XX chain with $N_A=5$, $k=4$ and $D=9$. One estimate is the mean of $100$ samples of $E_k$, and for each $m$ the failure probability is measured over $100$ estimates. (a) $\delta$ varies at $\varepsilon=1/10$; the axis is linear in $\log(1/\delta)$. (b) $\varepsilon$ varies at $\delta=1/8$; the axis is linear in $1/\varepsilon^{2}$. The marker is the mean of $10$ independent searches and the box shows them.}
+    \label{fig:eps-delta}
+\end{figure}
+
+\subsection{Experiment 2}
+
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\linewidth]{Illustrations/guy_files/general_tree_op.png}
+    \caption{(a) The general tree operator of Experiment~2: a symmetric tree
+    of $9$ nodes with bonds $\chi$ and physical legs $d$. Each core, reshaped into a matrix, is drawn as a random \emph{isometry} and reshaped back into its tensor.  Getting that the upper and lower half-tree matricizes to an isometry. We then create a diagonal matrix $\Lambda$ with the wanted spectrum for the entire TN. Finally we contract $\Lambda$  with the $5$-th of each half node to get $\tenA_5$.  
+   Getting a TN such that its symmetric matricization will be a PSD. We add the contraction path
+$\Bigl(\bigl((\mathcal{A}_1,\mathcal{A}_4),\mathcal{A}_2\bigr),\bigl((((\mathcal{A}_5,\mathcal{A}_3^{*}),\mathcal{A}_3),\mathcal{A}_4^{*}),\mathcal{A}_2^{*}\bigr)\Bigr),\mathcal{A}_1^{*}$. (b) The tensor network's dimension tree}
+    \label{fig:general-tree}
+\end{figure}
+Add eta discussion here
+
+We test how the error of \Cref{alg:trace} depends on $\eta$ on the tree operator of \Cref{fig:general-tree}, where the spectrum is an input. We take $d=6$, $\chi=6$ and $36$ nonzero eigenvalues $(1,t,\dots,t)$, and move $t$ from $0.005$ to $1$, that is, from one dominant eigenvalue to a flat spectrum. For $k=8$ this gives ten values of $\eta$, evenly spaced between $1.17$ and $23$. The sweep is run twice: once with a fixed sketch size $m=4$, and once with $m$ growing with $\eta$ as in \Cref{cor:k-gaussian}, $m=4\max\{1,\eta^{2}/90\}$ rounded to an integer. One run averages $1000$ samples, and every point is repeated in $10$ runs; see \Cref{fig:tree-eta}.
+
+With a fixed $m$ the error grows with $\eta$. With $m$ chosen by the theory the error does not grow with $\eta$, and the cost of one sample grows with $m$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{Illustrations/tree_eta.png}
+    \caption{Error (top) and cost of one sample (bottom) of \Cref{alg:trace} on the tree operator of \Cref{fig:general-tree}, as a function of $\eta$, for $k=8$. Left: fixed $m=4$. Right: $m$ scaled with $\eta$ as in \Cref{cor:k-gaussian}; the labels give $m$ where it changes. The line is the mean of $10$ runs and the band is one standard deviation. The error axis is logarithmic.}
+    \label{fig:tree-eta}
+\end{figure}
+
+
+
+%--------------------------------------------------------------
+% Conclusions
+%--------------------------------------------------------------
+\section{Conclusions}
+{\color{red} To be written} We gave a general framework
+for approximating $\trace(\matA^{k})$ of a PSD matrix $\matA$ in
+tensor-network form. The central $(\varepsilon,\delta)$ guarantee is agnostic to the
+structure of $\matA$, with sample complexity polynomial in $N$ and $k$; as
+an explicit instantiation we treated the MPO, giving two sketches with efficient
+contraction paths.
+
+
+\section{Acknowledgments}
+{\color{red} To be written} This research was supported by ...
+
+%--------------------------------------------------------------
+% Bibliography
+%--------------------------------------------------------------
+
+\printbibliography
+
+%--------------------------------------------------------------
+% Appendix A
+%--------------------------------------------------------------
+\appendix
+\section{Definitions (temp title)}
+\label{app:definitions}
+
+\begin{definition}[Tensor network (TN)]\label[definition]{def:tn}
+% Lean: the general library TensorNetworks (lean/TensorNetworks): networks over (hyper)graphs with
+% dangling edges; mkTN builds a TN from vertex tensors indexed by their incident edges, and
+% value_mkTN says the represented tensor contracts every shared edge.
+\leanref{TensorTreeSketching.TN.IsTN}\leanok
+\leanref{TensorTreeSketching.TN.mkTN}\leanok
+\leanref{TensorTreeSketching.TN.value_mkTN}\leanok
+\leanuses{TensorNetworks.Net, TensorNetworks.Net.value, TensorNetworks.Net.inter_ofCores}
+\leanref{TensorTreeSketching.TN.dangling}\leanok
+\leanref{TensorTreeSketching.TN.value_dependsOn_dangling}\leanok
+\leanref{TensorTreeSketching.TN.card_dangling_eq}\leanok
+\leanuses{TN.toTensor, TN.value_eq_toTensor, TN.modes_univ_eq_dangling}
+
+A \emph{tensor network} is an undirected graph (or hyper-graph) $G=(V,E)$ in which each vertex
+$v\in V$ carries a tensor $\tenA_v$ whose modes are represented by the
+edges incident to $v$. An edge shared by two vertices identifies two modes of
+equal size, which are summed over. The tensor represented by $G$ is the
+tensor $\tenA$ obtained by contracting every such shared edge; we write
+$G=G_{\tenA}$.
+
+A \emph{dangling edge} of $G$ is an edge with a single endpoint. Its mode is not
+summed over and remains a mode of the represented tensor. Denoting the dangling
+edges $\{e_1,\dots,e_n\}$, the order of $\tenA$ equals the number of
+dangling edges, so $\tenA$ is an order-$n$ tensor whose modes are exactly
+$e_1,\dots,e_n$.
+\end{definition}
+
+\begin{definition}[Intermediate tensor and its edges]\label[definition]{def:intermediate} 
+\leanref{TensorTreeSketching.TN.intermediate}\leanok
+\leanref{TensorTreeSketching.TN.intermediate_eq_value_restrict}\leanok
+\leanref{TensorTreeSketching.TN.edgesOf}\leanok
+\leanref{TensorTreeSketching.TN.mem_edgesOf_iff}\leanok
+\leanref{TensorTreeSketching.TN.edgesBetween}\leanok
+\leanuses{TensorNetworks.Net.inter, TensorNetworks.Net.inter_union, TN.restrict, ContractionLB.ClosedNet.boundary, TN.closedNet_boundary_eq_modes}
+Let $G=(V,E)$ be a TN and $W\subseteq V$. The \emph{intermediate
+tensor of $W$}, denoted $\tenA_W$, is the tensor represented by the sub
+network of the vertices in $W$: every edge with both endpoints in $W$ is
+contracted, while every dangling edge incident to a vertex of $W$ and every
+edge joining $W$ to $V\setminus W$ remains a mode of $\tenA_W$. We write
+$E(W)$ for this set of remaining edges (the modes of $\tenA_W$), and
+$E(W,W')$ for the set of edges with one endpoint in $W$ and the other in a
+disjoint set $W'\subseteq V$.
+\end{definition}
+
+\begin{definition}[Contraction path]\label[definition]{def:cpath}
+\leanref{TensorNetworks.IsContractionPath}\leanok
+\leanref{TensorNetworks.Net.evalPath_eq_value}\leanok
+\leanref{TensorNetworks.Shape.pathCost}\leanok
+\leanref{TensorNetworks.Shape.pathCost_eq_treeCost}\leanok
+\leanuses{TensorNetworks.Shape.stepCost, TensorNetworks.Shape.treeCost, ContractionLB.pathCost, TN.closedNet_stepCost}
+A \emph{contraction path} of a TN $G=(V,E)$ is a sequence of
+$|V|-1$ contractions 
+$T_0=\bigl((U_1,W_1),\dots,(U_{|V|-1},W_{|V|-1})\bigr)$
+in which, starting from each vertex $v\in V$ as its own intermediate tensor,
+each step $(U_i,W_i)$ contracts two distinct intermediate tensors, on the
+vertex sets $U_i$ and $W_i$, into a single intermediate on $U_i\cup W_i$
+(\Cref{def:contraction}), so the last step returns a single tensor.
+
+Each contraction $(U_i,W_i)$ is a contraction of two tensors in the sense of Definition~\ref{def:contraction},
+namely of the tensors represented by the sub networks on $U_i$ and $W_i$,
+and carries the cost $C_{U_i,W_i}$. The
+\emph{total cost} of the path is
+\[
+  C(T_0)\;=\;\sum_{i=1}^{|V|-1} C_{U_i,W_i},
+\]
+and depends on the choice of path.
+\end{definition}
+
+\begin{definition}[Contraction tree of a path]\label[definition]{def:ctree} 
+\leanref{TensorNetworks.treeOfPath_spec}\leanok
+\leanref{TensorNetworks.isTreeOfPath_iff}\leanok
+\leanref{TensorNetworks.isContractionPath_of_isTopSort}\leanok
+\leanuses{TensorNetworks.treeOfPath, TensorNetworks.IsTreeOfPath, TensorNetworks.CTree.IsContractionTree, TensorNetworks.Net.evalTree_eq_value}
+The \emph{contraction tree} $T$ of a contraction path $T_0$ of $G=(V,E)$ is
+the rooted binary tree whose leaves are the singletons $\{v\}$, $v\in V$, and
+in which, for every contraction $(U,W)$ of $T_0$, a contraction of the two
+intermediate tensors $\tenA_U,\tenA_W$ (\Cref{def:intermediate}), the vertex $U\cup W$ has
+children $U$ and $W$. It is a full binary tree with $|V|-1$ internal vertices
+and root $V$.
+Note that every topological sort (children before parents) of a contraction
+tree is a contraction path.
+\end{definition}
+
+\begin{definition}[Symmetric tensor]\label[definition]{def:symtensor}
+\leanref{TensorTreeSketching.IsSymmetricTensor}\leanok
+\leanuses{symMat, isSymmetricTensor_iff, symMat_eq_unfold2, TN.symMat_rowCol}
+\leanref{TensorTreeSketching.IsHermitianTensor}\leanok
+\leanuses{isHermitianTensor_iff}
+Let $\tenA$ be an order-$2N$ real tensor with modes
+$(e_1^{r},\dots,e_N^{r})$ and $(e_1^{c},\dots,e_N^{c})$, representing the rows
+and columns respectively  with $\dim(e_i^{r})=\dim(e_i^{c})$ for all $i\in[N]$. Its \emph{symmetric matricization} $\operatorname{SymMat}(\tenA)$ is the unfolding
+of $\tenA$ with row modes and column modes, both in the same order, so that $e_i^{r}$ and $e_i^{c}$ occupy the same position in the two multi-indices. We call $\tenA$ \emph{symmetric} if
+$\operatorname{SymMat}(\tenA)$ is a symmetric matrix, i.e.
+\[
+  \tenA_{i_1,\dots,i_N,\,j_1,\dots,j_N}
+    =\tenA_{j_1,\dots,j_N,\,i_1,\dots,i_N}
+  \qquad\text{for all index values.}
+\]
+
+Over $\C$ we use the conjugate-symmetric analogue:
+$\tenA_{i_1,\dots,i_N,\,j_1,\dots,j_N}=\overline{\tenA_{j_1,\dots,j_N,\,i_1,\dots,i_N}}$,
+so that $\operatorname{SymMat}(\tenA)$ is Hermitian.
+\end{definition}
+
+\begin{definition}[Dimension tree]\label[definition]{def:dimtree}
+\leanref{TensorTreeSketching.TN.dimTree}\leanok
+\leanref{TensorTreeSketching.TN.dimTree_eq_prune}\leanok
+\leanuses{TN.lab, TensorNetworks.CTree.prune, TensorNetworks.pathRun_eq_fold}
+Let $T_0$ be a contraction path of $G_{\tenA}$. The \emph{row dimension tree}
+of $T_0$, denoted $T_r(T_0)$, is a binary rooted tree whose vertices are labeled by
+a subset of the row dangling edges, $\{e_1^r,...,e_N^r\}$ and is built as follows.
+\begin{itemize}
+\item \emph{Leaves.} Every vertex $v$ of $G_{\tenA}$ that carries at least one
+row dangling edge gives a leaf, labeled by the row dangling edges of $v$.
+\item \emph{Internal vertices.} Following the contractions $(U,W)\in T_0$ in
+order. Whenever both $U$ and $W$ carry row dangling edges, add a
+vertex labeled by the union of their row dangling edges, whose two children
+are the vertices labeled by the row dangling edges of $U$ and of $W$. 
+\item \emph{Root.} Following the previous rule the root will always be all the dangling edges, i.e.  $\{e_1^r,...,e_N^r\}$.
+\end{itemize}
+The \emph{column dimension tree} $T_c(T_0)$ is built in the same way from the
+column dangling edges $\{e_1^{c},\dots,e_N^{c}\}$.
+\end{definition}
+
+The dimension tree records how the dangling edges of $G_{\tenA}$
+behave along the contraction path. Which row or column dangling
+edges are merged together, and in which order. See \Cref{fig:symtn}(c).
+
+\begin{figure}[htb]
+  \centering
+  \includegraphics[width=\textwidth]{Illustrations/symmetric_tn.png}
+  \caption{A symmetric TN and its trees.
+  (a)~A TN $G_{\tenA}$ on six vertices with row edges
+  $e_1^{r},e_2^{r},e_3^{r}$ and column edges $e_1^{c},e_3^{c},e_2^{c}$.
+$e_2^{c}$ and $e_3^{c}$ are deliberately drawn in exchanged positions:
+the symmetry of \Cref{def:symtn} depends only on which edges the contraction
+path merges, not on the planar layout.
+  (b)~A contraction tree of $G_{\tenA}$ (\Cref{def:ctree}); the circled
+  numbers give a contraction path, i.e.
+  $T_0=\bigl((v_2,v_3),(\{v_2,v_3\},v_1),(u_2,u_3),(\{u_2,u_3\},u_1),
+  (\{v_1,v_2,v_3\},\{u_1,u_2,u_3\})\bigr)$.
+  (c)~The resulting dimension tree (\Cref{def:dimtree}): step~1 merges
+  $\{e_2^{r}\},\{e_3^{r}\}$ and step~3 merges
+  $\{e_3^{c}\},\{e_2^{c}\}=\{e_2^{c}\},\{e_3^{c}\}$, so the row and
+  column dimension trees coincide under $e_i^{r}\leftrightarrow e_i^{c}$,
+  exactly the requirement of \Cref{def:symtn}}
+  \label{fig:symtn}
+\end{figure}
+
+\begin{definition}[Symmetric tensor network]\label[definition]{def:symtn}
+% Lean: the isomorphism is of rooted trees with unordered children (CTree.UIso); labels are index
+% sets, so e_i^r -> e_i^c is the identity on labels. The network of fig:symtn satisfies the
+% definition (TN.FigSymTN.isSymShape), and only with unordered children: its row and column
+% dimension trees differ as ordered trees.
+\leanref{TensorTreeSketching.TN.IsSymTN}\leanok
+\leanref{TensorTreeSketching.TN.IsHermSymTN}\leanok
+\leanref{TensorTreeSketching.TN.IsSymShape}\leanok
+\leanuses{TensorNetworks.CTree.UIso, TN.FigSymTN.isSymShape, TN.dimTree_uiso_iff_labels}
+Let $G_{\tenA}=(V_\tenA,E_\tenA)$ be a tensor network representing a symmetric
+tensor (\Cref{def:symtensor}) with row dangling edges $(e_i^{r})_{i\in[N]}$
+and column dangling edges $(e_i^{c})_{i\in[N]}$, and let $T_0$ be a
+contraction path of $G_{\tenA}$. We call the tuple
+$\bigl(G_\tenA,(e_i^{r})_{i\in[N]},(e_i^{c})_{i\in[N]},T_0\bigr)$ a
+\emph{symmetric tensor network} if the row dimension tree $T_r(T_0)$ and the
+column dimension tree $T_c(T_0)$ (\Cref{def:dimtree}) are isomorphic as
+rooted trees under the relabeling $e_i^{r}\mapsto e_i^{c}$, $i\in[N]$, i.e.
+this relabeling maps every vertex of $T_r(T_0)$ to a vertex of $T_c(T_0)$ and
+preserves the parent child relation. See \Cref{fig:symtn}.
+\end{definition}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.5\textwidth]{Illustrations/sketching_tn.png}
+  \caption{A sketching TN $G_S$ (gray, \Cref{def:sketching-tn})
+  with $N=2$ dangling edges, attached to the row edges of the network of
+  \Cref{fig:symtn}(a). Its structure follows the dimension tree of
+  \Cref{fig:symtn}(c): $\tenS_{t_1}$ merges $e_2^{r}$ and $e_3^{r}$,
+  and $\tenS_{t_2}$ merges the result with $e_1^{r}$ and carries the
+  sketch dimension $m$ (red).}
+  \label{fig:sketchtn}
+\end{figure}
+
+\begin{definition}[Sketching tensor network]\label[definition]{def:sketching-tn}
+% Lean: SketchShape is the graph G_S with its legs e_i^s and its sketch-dimension edge; a sample
+% is a realization of all entries (SketchShape.Coords), i.i.d. with law mu (IsIIDSample);
+% attaching renames the legs to the data edges and glues (TensorNetworks.Net.rename, Net.glue;
+% as matrices: mat_attach_pair).
+\leanref{TensorTreeSketching.TN.SketchShape}\leanok
+\leanref{TensorTreeSketching.TN.SketchShape.mat}\leanok
+\leanref{TensorTreeSketching.TN.SketchShape.IsIIDSample}\leanok
+\leanuses{TN.SketchShape.net, TN.SketchShape.Coords, TensorNetworks.Net.rename, TensorNetworks.Net.glue, TensorNetworks.mat_attach_pair, TN.replica_mat}
+Let $\bigl(G_{\tenA},(e_i^{r})_{i\in[N]},(e_i^{c})_{i\in[N]},T_0\bigr)$
+be a symmetric TN with $d_i=\dim(e_i^{r})$.
+A \emph{sketching tensor network} for it is a tuple
+\[
+  \bigl(G_S=(V_S,E_S),\;\mu,\;m,\;(e_i^{s})_{i\in[N]}\bigr),
+\]
+where $G_S$ is a TN whose tensor entries are i.i.d.\ random
+variables drawn from the distribution $\mu$, and whose dangling edges are $e_1^{s},\dots,e_N^{s}$ with one additional dangling edge of dimension $m$, called the \emph{sketch dimension}, with $\dim(e_i^{s})=d_i$ for all $i\in[N]$.
+The matricization $\matS=\operatorname{mat}(G_S)\in\mathbb{F}^{m\times \prod_{i=1}^N d_i}$ groups the sketch dimension into the row index and $e_1^{s},\dots,e_N^{s}$, in order, into the column index. 
+A \emph{sample} of the sketching TN is a realization of the entries of its tensors, drawn i.i.d.\ from $\mu$. Attaching a sample to the row edges of $G_{\tenA}$ means
+identifying $e_i^{s}$ with $e_i^{r}$ for all $i\in[N]$, and analogously
+for the column edges. See \Cref{fig:sketchtn}.
+\end{definition}
+
+\begin{definition}[Power of a symmetric tensor network]\label[definition]{def:power}
+% Lean: the k-th power is the tensor represented by the chain of k copies (powNet;
+% e_i^{c,(l)} = e_i^{r,(l+1)} is one edge; each copy is the one-vertex network of the tensor,
+% renamed, powNet_T_eq_rename). SymMat of it is A^k (induction on prefixes of the chain); closing
+% the chain gives Tr(A^k) (trace_powNet). The chain is iterated def:contraction (tensorPow_succ).
+% k = 0 is the identity, by convention (the paper fixes k >= 2).
+\leanref{TensorTreeSketching.tensorPow}\leanok
+\leanref{TensorTreeSketching.symMat_tensorPow}\leanok
+\leanref{TensorTreeSketching.tensorTrace_tensorPow}\leanok
+\leanref{TensorTreeSketching.trace_powNet}\leanok
+\leanuses{powNet, TN.isTN_powNet, powNet_T_eq_rename, mat_inter_powPrefix, tensorPow_succ, tensorPow_one}
+Fix an integer $k\ge2$, and let $\tenA^{(1)},\dots,\tenA^{(k)}$ be
+$k$ copies of a symmetric tensor $\tenA$, the copy $\tenA^{(\ell)}$
+carrying dangling edges $(e_i^{r,(\ell)})_{i\in[N]}$,
+$(e_i^{c,(\ell)})_{i\in[N]}$. The \emph{$k$-th power} of $\tenA$ is the
+order-$2N$ tensor obtained by identifying, for every $i\in[N]$, the column edges
+of each copy with the row edges of the next,
+\[
+  e_i^{c,(\ell)}=e_i^{r,(\ell+1)}\qquad(\ell\in[k-1]),
+\]
+contracting the resulting chain, and taking the row edges
+$(e_i^{r,(1)})_{i\in[N]}$ and column edges $(e_i^{c,(k)})_{i\in[N]}$ of the chain
+as the row and column edges of the result. Its symmetric matricization is
+$\matA^{k}$, where $\matA=\operatorname{SymMat}(\tenA)$.
+
+Closing the $k$-th power of $\tenA$ by further identifying
+$e_i^{c,(k)}=e_i^{r,(1)}$ for every $i\in[N]$ and contracting the resulting
+network with no dangling edges yields the scalar $\trace(\matA^{k})$.
+\end{definition}
+\begin{definition}[Constrained contraction tree]\label[definition]{def:constrained}
+% Lean: (U,W) and (\hat U,\hat W) are unordered pairs (contracting A_U with A_W is symmetric; the
+% ordered reading fails for local contraction orders that put W's operand first).
+\leanref{TensorNetworks.CTree.IsConstrainedOnPath}\leanok
+\leanref{TensorNetworks.CTree.IsConstrainedOn}\leanok
+\leanuses{TensorNetworks.CTree.isConstrainedOnPath_iff, TensorNetworks.CTree.IsConstrainedOnOrd}
+Let $G_{\tenA}=(V_{\tenA},E_{\tenA})$ be a TN with contraction path $T_0$ (\Cref{def:cpath}) and contraction tree $T$
+(\Cref{def:ctree}), and let $G=(V_{\tenA}\cup V_S,E_{\tenA}\cup E_S)$ be the
+joint network obtained by attaching a sketching TN $G_S=(V_S,E_S)$ to
+dangling edges of $G_{\tenA}$, (\Cref{def:sketching-tn}) attached to the row and column edges. A contraction tree $T_B$ of $G$ is constrained on $T_0$, written $T_0\subset T_B$,
+if for every contraction $(U,W)\in T_0$ there exists a contraction
+$(\hat U,\hat W)\in T_B$ with
+\[
+  \hat U\cap V_{\tenA}=U
+  \qquad\text{and}\qquad
+  \hat W\cap V_{\tenA}=W
+\]
+\cite[Def.~1]{masolomonik2022}.
+\end{definition}
+
+\begin{definition}[Linearization and row size {\cite{masolomonik2022}}]\label[definition]{def:linearization}
+% Lean: a linearization is a bijection from the cores onto the positions 0, ..., N_E - 1. An edge
+% joins v to later nodes when v and a core in a later position are among its endpoints; it is
+% counted once, so an inner edge counts for its earlier endpoint only (a hyperedge, at every
+% endpoint but its last). The sketch dimension contributes dim(out) = m.
+\leanref{TensorTreeSketching.TN.SketchShape.rowSize}\leanok
+\leanref{TensorTreeSketching.TN.SketchShape.HasRowSizeLinearization}\leanok
+\leanuses{TN.SketchShape.laterEdges}
+Let $\bigl(G_S,\mu,m,(e_i^{s})_{i\in[N]}\bigr)$ be a sketching TN (\Cref{def:sketching-tn}) with $N_E=|V_S|$ nodes. A \emph{linearization} of $G_S$ is an ordering $v_1,\dots,v_{N_E}$ of its nodes. The \emph{row size} of $v_i$ in this linearization is the product of the dimensions of the edges joining $v_i$ to later nodes $v_j$, $j>i$, and of the sketch dimension if it is attached to $v_i$; an empty product is $1$.
+\end{definition}
+
+%--------------------------------------------------------------
+% Appendix B
+%--------------------------------------------------------------
+\section{Lower Bound for Exact Contraction of MPO Moments}
+\label{app:mpop-lower-bound}
+
+In the introduction we argued that computing $\trace(\matA^k)$ of an MPO $\matA$
+exactly, by contracting its TN, can avoid an exponential dependence on the number of sites $N$ or on the power $k$, but not on both: contracting the network site by site incurs a cost exponential in $k$, contracting it copy by copy
+incurs a cost exponential in $N$, and no contraction ordering avoids both. The goal
+of this appendix is to make the last claim precise and to prove it. We show
+(\Cref{thm:mpop-lower-bound}) that every contraction path of the closed network of
+$\trace(\matA^k)$ costs at least $\min(D^k,d^{2N})$ operations, and that it forms an
+intermediate tensor with at least that many entries, so both the running time and
+the memory are exponential in $\min(N,k)$. The bound depends only on the shape of
+the network and on its edge dimensions, not on the values of the MPO cores.
+
+The proof follows the separator-based reasoning behind the treewidth lower bounds for
+tensor-network contraction~\cite{markov-2008-simulating}. Every contraction tree has
+a \emph{balanced} vertex, i.e., an intermediate tensor involving between a third and
+two thirds of the cores. Because the network of $\trace(\matA^k)$ is a $k\times N$
+grid wrapped into a cylinder (see \Cref{fig:lb-cylinder}), every balanced set of cores is joined to the rest of
+the network by many edges (\Cref{lem:lb-cut}), so its intermediate tensor is huge.
+
+\subsection{The Tensor Network and the Cost Model}
+\label{app:lb-setting}
+
+Throughout this appendix, $\matA$ is an MPO with $N\ge2$ sites,
+physical dimension $d\ge1$ and bond dimension $D\ge1$, and $k\ge2$. (For $k=1$,
+$\trace(\matA)$ can be computed using $O(NdD^2)$ operations, see
+\Cref{sec:introduction}, in line with $\min(N,k)=1$.) Closing the $k$-th power of
+$\matA$ (\Cref{def:power}) gives a TN with no dangling edges whose
+contraction is the scalar $\trace(\matA^k)$. We denote this network by
+$G_{N,k}=(V,E)$ and describe it explicitly.
+\begin{itemize}
+\item \emph{Vertices.} $V=[k]\times[N]$, where the vertex $(\ell,i)$ carries the core
+  $\tenA_i$ of the $\ell$-th copy of $\matA$. We call $L_\ell\coloneqq\{\ell\}\times[N]$
+  the $\ell$-th \emph{layer} (the $\ell$-th copy of the MPO) and
+  $C_i\coloneqq[k]\times\{i\}$ the $i$-th \emph{column} (the $k$ copies of site $i$).
+\item \emph{Bond edges.} $b_{\ell,i}\coloneqq\{(\ell,i),(\ell,i+1)\}$ for
+  $\ell\in[k]$ and $i\in[N-1]$, of dimension $D$. These are the bond indices of the
+  $\ell$-th copy.
+\item \emph{Physical edges.} $p_{\ell,i}\coloneqq\{(\ell,i),(\ell+1,i)\}$ for
+  $\ell\in[k]$ and $i\in[N]$, where $(k+1,i)$ stands for $(1,i)$, of dimension $d$.
+  For $\ell<k$, $p_{\ell,i}$ is the edge $e_i^{c,(\ell)}=e_i^{r,(\ell+1)}$ of
+  \Cref{def:power}, and $p_{k,i}$ is the edge $e_i^{c,(k)}=e_i^{r,(1)}$ that closes
+  the trace.
+\end{itemize}
+Each layer is thus a path on $N$ vertices formed by bond edges, and each column is a
+cycle on $k$ vertices formed by physical edges. For $k=2$ the cycle degenerates into
+the two parallel edges $p_{1,i}$ and $p_{2,i}$, both joining $(1,i)$ and $(2,i)$. We
+keep them as two distinct edges (two distinct modes), so $G_{N,2}$ is a multigraph. In graph-theoretic terms, $G_{N,k}$ is the Cartesian
+product of a path on $N$ vertices and a cycle on $k$ vertices. It is therefore
+natural to draw it on a cylinder (\Cref{fig:lb-cylinder}): the $k$ copies of the MPO
+wrap around the cylinder, whose axis runs along the sites, so the bond edges run
+parallel to the axis and the physical edges of each site form a ring around it.
+
+\begin{figure}[htb]
+\centering
+\input{Illustrations/cylinder_3d}
+\caption{The network $G_{N,k}$ for $k=4$ and $N=6$, drawn on a cylinder (hidden
+parts are faded). Thick edges are bond edges and thin edges are physical edges. The
+red and blue cuts attain the bound of \Cref{lem:lb-cut}; see the discussion following
+it.}
+\label{fig:lb-cylinder}
+\end{figure}
+
+For $X\subseteq V$, let $\partial X\subseteq E$ be the set of edges with exactly one
+endpoint in $X$, and let $h(X)$ and $p(X)$ be the numbers of bond edges and of
+physical edges in $\partial X$, respectively. Note that
+$\partial X=\partial(V\setminus X)$. Since $G_{N,k}$ has no dangling edges,
+$\partial X$ is exactly the set $E(X)$ of modes of the intermediate tensor $\tenA_X$
+(\Cref{def:intermediate}), so $\tenA_X$ has
+\[
+  |\tenA_X|\coloneqq\prod_{e\in\partial X}\dim(e)=D^{h(X)}\,d^{p(X)}
+\]
+entries. If $U,W\subseteq V$ are disjoint, the modes shared by $\tenA_U$ and
+$\tenA_W$ are the edges joining $U$ to $W$, namely $\partial U\cap\partial W$. Hence,
+by \Cref{def:contraction}, contracting $\tenA_U$ with $\tenA_W$ costs
+\[
+  C_{U,W}=\prod_{e\in\partial U\cup\partial W}\dim(e),
+\]
+the product of the dimensions of all the modes involved, each counted once. The cost
+$C(T_0)$ of a contraction path $T_0$ is the sum of these costs over its $|V|-1$
+contractions (\Cref{def:cpath}). Since $\partial(U\cup W)\subseteq\partial
+U\cup\partial W$ and all dimensions are at least $1$, each contraction costs at least
+the number of entries of the tensor it outputs. Hence $C(T_0)\ge|\tenA_X|$ for every
+intermediate tensor $\tenA_X$ that is output by a contraction of $T_0$. The main result of this appendix is the following.
+
+\begin{theorem}[Exact contraction lower bound]\label{thm:mpop-lower-bound}
+\leanref{TensorTreeSketching.ContractionLB.mpop_contraction_lower_bound_path}\leanok\ \leanref{TensorTreeSketching.ContractionLB.mpop_contraction_lower_bound_path_two_pow}\leanok
+\leanuses{exists_balanced_step, cylinder_balanced_cut, min_pow_le_pow_mul_pow, cylNet_size, mpop_contraction_lower_bound}
+Let $N\ge2$, $k\ge2$ and $d,D\ge1$, and let $T_0$ be any contraction path of the network $G_{N,k}$ of $\trace(\matA^k)$. Then:
+\begin{enumerate}
+\item some contraction of $T_0$ outputs an intermediate tensor with at least
+  $\min(D^{k},d^{2N})$ entries; and
+\item the cost of $T_0$ satisfies $C(T_0)\ge\min(D^{k},d^{2N})$.
+\end{enumerate}
+In particular, if $d,D\ge2$, then both the memory and the number of operations of
+any contraction path of $G_{N,k}$ are at least $2^{\min(k,2N)}\ge2^{\min(N,k)}$. This
+holds for every choice of the values of the cores $\tenA_1,\dots,\tenA_N$.
+\end{theorem}
+
+\subsection{Edge-isoperimetric Inequality for $G_{N,k}$}
+\label{app:lb-cut}
+
+The key ingredient of the proof is an edge-isoperimetric inequality for $G_{N,k}$. Edge-isoperimetric inequalities for
+grid graphs are classical~\cite{ahlswede-1995-edge,bollobas-1991-edge}, but they
+bound the total number of edges leaving a vertex set. In $G_{N,k}$ the bond edges and
+the physical edges have different dimensions, so we need a bound that weighs the two
+kinds of edges separately; this weighting is what yields $\min(D^{k},d^{2N})$ for
+arbitrary $d$ and $D$ in the proof of \Cref{thm:mpop-lower-bound}. 
+
+We did not
+find this weighted version in the literature, so we include a short self-contained
+proof. Nevertheless, it is the standard row-and-column counting argument for grids, adapted to a
+cylinder and to two kinds of edges. Its two main ingredients appear, for example, in
+the proof that the $n\times n$ grid has treewidth
+$n$~\cite[Lemma~88]{bodlaender-1998-partial}, where a row on each side of a
+separator forces the separator to meet every column, and in the proof
+of~\cite[Theorem~3]{ahlswede-1995-edge}, where a (compressed) set that contains no
+full row or column is confined to a rectangle whose side lengths control its
+boundary. {\color{red} Still need to verify these references that Claude wrote.}
+
+\begin{lemma}\label[lemma]{lem:lb-cut}
+\leanref{TensorTreeSketching.ContractionLB.cylinder_balanced_cut_real}\leanok
+\leanuses{cylinder_balanced_cut}
+Let $N\ge1$ and $k\ge2$, and let $X\subseteq V$ satisfy $|X|\ge kN/3$ and
+$|V\setminus X|\ge kN/3$. Then
+\[
+  \frac{h(X)}{k}+\frac{p(X)}{2N}\;\ge\;1.
+\]
+\end{lemma}
+\begin{proof}
+Write $X^{c}\coloneqq V\setminus X$. We call a set $S\subseteq V$ \emph{full} if
+$S\subseteq X$, \emph{empty} if $S\cap X=\emptyset$, and \emph{split} otherwise.
+Exchanging the roles of $X$ and $X^{c}$ exchanges full and empty sets and leaves the
+split sets unchanged. Let $\lambda$ be the number of split layers and $\gamma$ the
+number of split columns.
+
+We first show that  $h(X)\ge\lambda$ and $p(X)\ge2\gamma$. Suppose the layer $L_\ell$ is
+split. Walking along the path $(\ell,1),(\ell,2),\dots,(\ell,N)$ we must, at some
+step, move between a vertex in $X$ and a vertex in $X^{c}$, and the bond edge
+$b_{\ell,i}$ used in that step is in $\partial X$. Distinct layers have disjoint sets
+of bond edges, so $h(X)\ge\lambda$. Now suppose the column $C_i$ is split, and
+consider the closed walk $(1,i)\to(2,i)\to\dots\to(k,i)\to(1,i)$, which uses each
+of the physical edges $p_{1,i},\dots,p_{k,i}$ exactly once. Since the walk returns to its
+starting vertex, it moves between $X$ and $X^{c}$ an even number of times, and since
+$C_i$ is split it does so at least once. Hence at least two of the edges
+$p_{1,i},\dots,p_{k,i}$ are in $\partial X$. (For $k=2$ this says that both parallel
+edges $p_{1,i}$ and $p_{2,i}$ are in $\partial X$.) Distinct columns have disjoint
+sets of physical edges, so $p(X)\ge2\gamma$.
+
+Next we show that $\lambda/k+\gamma/N\ge1$. To that end, we distinguish between three cases.
+\begin{enumerate}
+\item[(i)] \emph{There are a full layer $L_\ell$ and an empty layer $L_{\ell'}$.}
+  Then every column $C_i$ contains $(\ell,i)\in X$ and $(\ell',i)\in X^{c}$, so all
+  the columns are split, and $\gamma=N$.
+\item[(ii)] \emph{There are a full column and an empty column.} By the same argument
+  with the roles of layers and columns exchanged, all the layers are split, and
+  $\lambda=k$.
+\item[(iii)] \emph{Neither (i) nor (ii) holds.} Then no layer is full or no layer is
+  empty, and no column is full or no column is empty. This leaves four sub-cases.
+  \begin{enumerate}
+  \item[(a)] \emph{No layer and no column is full.} A vertex $x\in X$ lies in a layer
+    that is not empty (it contains $x$) and not full, i.e., in a split layer, and
+    likewise in a split column. Hence $X$ is contained in the intersection of the
+    union of the split layers with the union of the split columns. Writing
+    $\Lambda\subseteq[k]$ and $\Gamma\subseteq[N]$ for the indices of the split layers
+    and split columns, this intersection is $\Lambda\times\Gamma$, which has
+    $\lambda\gamma$ elements, so $\lambda\gamma\ge|X|\ge kN/3$. By the
+    inequality of arithmetic and geometric means,
+    \[
+      \frac{\lambda}{k}+\frac{\gamma}{N}\;\ge\;2\sqrt{\frac{\lambda\gamma}{kN}}
+      \;\ge\;\frac{2}{\sqrt3}\;>\;1.
+    \]
+  \item[(b)] \emph{No layer and no column is empty.} This is sub-case (a) with $X$
+    replaced by $X^{c}$, which satisfies $|X^{c}|\ge kN/3$ and has the same split
+    layers and columns as $X$. Hence again $\lambda/k+\gamma/N>1$.
+  \item[(c)] \emph{No layer is full and no column is empty.} As in (a), every vertex
+    of $X$ lies in a split layer. If some column $C_i$ is full, its $k$ vertices
+    $(1,i),\dots,(k,i)$ all lie in $X$, hence in split layers; since they lie in $k$
+    distinct layers, $\lambda=k$. Otherwise no column is full and no column is empty,
+    i.e., $\gamma=N$.
+  \item[(d)] \emph{No layer is empty and no column is full.} This is sub-case (c) with
+    $X$ replaced by $X^{c}$, so again $\lambda=k$ or $\gamma=N$.
+  \end{enumerate}
+\end{enumerate}
+In every case $\lambda/k+\gamma/N\ge1$. Combined with the bounds $h(X)\ge\lambda$ and $p(X)\ge2\gamma$,
+\[
+  \frac{h(X)}{k}+\frac{p(X)}{2N}\;\ge\;\frac{\lambda}{k}+\frac{\gamma}{N}\;\ge\;1.
+  \qedhere
+\]
+\end{proof}
+
+The constant $1$ in \Cref{lem:lb-cut} cannot be improved. For $N\ge2$, the set
+$X=C_1\cup\dots\cup C_{\lfloor N/2\rfloor}$ of the first $\lfloor N/2\rfloor$ columns
+satisfies the hypotheses of the lemma and has $h(X)=k$ and $p(X)=0$. On the cylinder,
+it is cut off by a cross-section, which crosses one bond edge in each layer (the red
+cut in \Cref{fig:lb-cylinder}, between sites $3$ and $4$). For $k\ge2$, the set
+$X=L_1\cup\dots\cup L_{\lfloor k/2\rfloor}$ of the first $\lfloor k/2\rfloor$ layers
+satisfies them and has $h(X)=0$ and $p(X)=2N$. It is cut off by a plane through the
+axis, which meets every ring twice: once between layers $\lfloor k/2\rfloor$ and
+$\lfloor k/2\rfloor+1$, and once at the closing edge $p_{k,i}$ (the blue cut in
+\Cref{fig:lb-cylinder}, separating layers $\{1,2\}$ from $\{3,4\}$).
+
+\subsection{Proof of \Cref{thm:mpop-lower-bound}}
+\label{app:lb-proof}
+
+\begin{proof}[Proof of \Cref{thm:mpop-lower-bound}]
+Let $T$ be the contraction tree of $T_0$, and let $n=|V|=kN\ge4$.
+Since $T$ is a rooted binary tree whose leaves are the $n$ vertices of $G_{N,k}$, it
+has a vertex $X$ whose subtree contains between $n/3$ and $2n/3$ of the leaves (see,
+e.g., \cite[Lemma~1]{brent-1974-parallel} or
+\cite[Corollary~9.2.1]{savage-1998-models}), i.e., $kN/3\le|X|\le2kN/3$. In
+particular, $X\ne V$ and $|V\setminus X|\ge kN/3$. Moreover, $|X|\ge4/3$, so $X$ is
+not a leaf of $T$, i.e., $\tenA_X$ is the output of a contraction of $T_0$. By
+\Cref{lem:lb-cut},
+\[
+  \frac{h(X)}{k}+\frac{p(X)}{2N}\;\ge\;1 .
+\]
+Let $\mu\coloneqq\min(k\ln D,\,2N\ln d)\ge0$. Then
+\[
+  \ln|\tenA_X|
+  \;=\;h(X)\ln D+p(X)\ln d
+  \;=\;\frac{h(X)}{k}\,(k\ln D)+\frac{p(X)}{2N}\,(2N\ln d)
+  \;\ge\;\left(\frac{h(X)}{k}+\frac{p(X)}{2N}\right)\mu
+  \;\ge\;\mu,
+\]
+so $|\tenA_X|\ge e^{\mu}=\min(D^{k},d^{2N})$. This proves the first claim. The second
+claim follows from the first one, since $C(T_0)\ge|\tenA_X|$ for every tensor
+$\tenA_X$ output by a contraction of $T_0$ (\Cref{app:lb-setting}). If $d,D\ge2$, then
+$\min(D^{k},d^{2N})\ge\min(2^{k},2^{2N})=2^{\min(k,2N)}\ge2^{\min(k,N)}$. Finally,
+the cost involves only the graph $G_{N,k}$ and its edge dimensions, never the
+entries of the cores.
+\end{proof}
+
+{\color{green} Where exactly in the appendix do we want this?}
+\begin{lemma}[Complex extension of the embedding property]\label[lemma]{lem:complex-embed}
+\leanref{TensorTreeSketching.complex_embed}\leanok
+Let $\matS\in\R^{m\times n}$ be a random matrix with the $(\varepsilon,\delta)$-accurate embedding property. Then for every fixed $\vu\in\C^{n}$,
+\[
+  \Pr_{\matS}\Bigl[\,\bigl|\,\TnormS{\matS\vu}-\TnormS{\vu}\,\bigr|>\varepsilon\,\TnormS{\vu}\,\Bigr]<2\delta .
+\]
+\end{lemma}
+\begin{proof}
+Denote $\vu=\va+i\vb$ with $\va,\vb\in\R^{n}$ the real and imaginary parts of $\vu$. Both are fixed real vectors, so each exceeds the error $\varepsilon$ with probability less than $\delta$, and by a union bound both satisfy the embedding bound simultaneously with probability at least $1-2\delta$. On that event, since $\matS$ is real we have $\matS\vu=\matS\va+i\matS\vb$, and therefore
+\begin{align*}
+\bigl|\,\TnormS{\matS\vu}-\TnormS{\vu}\,\bigr|
+&=\bigl|\,\TnormS{\matS\va}+\TnormS{\matS\vb}-\TnormS{\va}-\TnormS{\vb}\,\bigr|\\
+&\le\bigl|\,\TnormS{\matS\va}-\TnormS{\va}\,\bigr|
+   +\bigl|\,\TnormS{\matS\vb}-\TnormS{\vb}\,\bigr|\\
+&\le\varepsilon\,\TnormS{\va}+\varepsilon\,\TnormS{\vb}\\
+&=\varepsilon\,\TnormS{\vu}.
+\end{align*}
+Hence
+\[
+  \Pr_{\matS}\Bigl[\,\bigl|\,\TnormS{\matS\vu}-\TnormS{\vu}\,\bigr|>\varepsilon\,\TnormS{\vu}\,\Bigr]<2\delta .
+\]
+\end{proof}
+
+
+% The lower-bound appendix's discussion subsection (app:lb-discussion) commented out at the
+% authors' request.
+% \subsection{Discussion}
+% \label{app:lb-discussion}
+%
+% \begin{remark}[Tightness]\label[remark]{rem:lb-tight}
+% The bound of \Cref{thm:mpop-lower-bound} is tight up to a factor polynomial in
+% $N,k,d,D$. Consider two contraction paths that absorb the cores one at a time into a
+% single growing intermediate tensor.
+% \begin{itemize}
+% \item \emph{Site by site:} absorb the cores in the order
+%   $(1,1),(2,1),\dots,(k,1),(1,2),\dots,(k,N)$, i.e., column by column. Just before
+%   $(\ell,i)$ is absorbed, the modes of the intermediate tensor are at most $k$ bond
+%   edges ($b_{\ell',i-1}$ for $\ell'\ge\ell$ and $b_{\ell',i}$ for $\ell'<\ell$) and at
+%   most two physical edges ($p_{\ell-1,i}$ and $p_{k,i}$), and the core $(\ell,i)$
+%   adds at most one bond mode and one physical mode. Each contraction therefore costs
+%   at most $d^{3}D^{k+1}$, and the path costs at most $kNd^{3}D^{k+1}$. This is the
+%   exact computation of the MPO of $\matA^{k}$ (bond dimension $D^{k}$) fused with
+%   taking its trace.
+% \item \emph{Copy by copy:} absorb the cores in the order
+%   $(1,1),\dots,(1,N),(2,1),\dots,(k,N)$, i.e., layer by layer. Now the modes of the
+%   intermediate tensor are at most $2N$ physical edges (the closing edges
+%   $p_{k,1},\dots,p_{k,N}$ above layer $1$, plus, in each column, the physical edge
+%   just below the lowest core absorbed so far) and at most one bond edge. Each contraction costs at most $d^{2N+1}D^{2}$, and the path costs at most
+%   $kNd^{2N+1}D^{2}$. This amounts to forming the dense $d^{N}\times d^{N}$ matrices
+%   $\matA,\matA^{2},\dots,\matA^{k-1}$, one core at a time, and finally
+%   $\trace(\matA^{k})$.
+% \end{itemize}
+% Consequently, the cheapest contraction path of $G_{N,k}$ satisfies
+% \[
+%   \min(D^{k},d^{2N})\;\le\;\min_{T_0}C(T_0)\;\le\;kNd^{3}D^{2}\,\min(D^{k},d^{2N}).
+% \]
+% In particular, exact
+% contraction can be made polynomial in $N$ (at a cost exponential in $k$) or
+% polynomial in $k$ (at a cost exponential in $N$), but by
+% \Cref{thm:mpop-lower-bound} not both.
+% \end{remark}
+%
+% \begin{remark}[Scope, and why the sketched estimator is not affected]\label[remark]{rem:lb-scope}
+% \Cref{thm:mpop-lower-bound} concerns the exact evaluation of $\trace(\matA^k)$ by
+% pairwise contractions of $G_{N,k}$, in any order. This covers, e.g., forming the
+% exact MPO of $\matA^{j}$ for any $j$ (\Cref{fig:mps-mpo-mpop}(c)), exact MPO--MPO and
+% MPO--MPS products, and any combination of these. It does not cover methods that use
+% information beyond the shape of the network, such as special structure in the values
+% of the cores, or approximate methods that round (truncate) intermediate MPOs (see the
+% footnote in \Cref{sec:introduction}). Nor does it apply to the estimator $E_k$ of
+% \eqref{eq:estimator}, which is the contraction of a \emph{different} network: between
+% consecutive copies of $\matA$ it inserts $\matS^{(\ell)\top}\matS^{(\ell)}$, where each
+% $\matS^{(\ell)}$ is a tree-structured network with a single output edge of dimension
+% $m$. As a result, consecutive copies of $\matA$ are connected only through an edge of
+% dimension $m$, rather than through the $N$ physical edges $p_{\ell,1},\dots,p_{\ell,N}$
+% of total dimension $d^{N}$ that force the factor $d^{2N}$ in \Cref{lem:lb-cut}. Each
+% copy can therefore be contracted separately into the $m\times m$ matrix
+% $\matM_\ell=\matS^{(\ell)}\matA\,\matS^{(\ell+1)\top}$, which is what allows
+% \Cref{alg:mpop} to run in time polynomial in $N,d,D,k$ and $m$
+% (\Cref{lem:mpop-cost}).
+% \end{remark}
+%
+% \begin{remark}[Relation to treewidth]\label[remark]{rem:lb-treewidth}
+% A bound of the same flavor, with a weaker exponent, also follows from the results of
+% Markov and Shi~\cite[Section~4]{markov-2008-simulating}. They define the contraction
+% complexity $\mathrm{cc}(G)$ of a graph $G$ as the minimum, over orderings in which the
+% edges of $G$ are contracted one at a time, of the largest degree of a merged vertex
+% (essentially, the number of modes of the largest intermediate tensor). They show that
+% $\mathrm{cc}(G)$ equals the treewidth of the line graph of $G$, which is at least
+% $(\mathrm{tw}(G)-1)/2$. Since $G_{N,k}$ contains the $k\times N$ grid graph, whose
+% treewidth is $\min(k,N)$~\cite[Corollary~89]{bodlaender-1998-partial}, every contraction ordering of $G_{N,k}$
+% forms an intermediate tensor with $\Omega(\min(N,k))$ modes, which gives a bound of
+% the form $\min(d,D)^{\Omega(\min(N,k))}$. The direct argument above avoids treewidth
+% altogether. Combining a balanced vertex of the contraction tree with
+% \Cref{lem:lb-cut} is the balanced-separator argument commonly used to lower-bound
+% treewidth (it is also used in \cite[Section~5]{markov-2008-simulating} to
+% lower-bound the contraction complexity of expander graphs), specialized to the
+% cylinder and weighted by the edge dimensions. This lets the argument account for the different dimensions $d$
+% and $D$ of the physical and bond edges, and it yields the explicit bound
+% $\min(D^{k},d^{2N})$, which matches the upper bound of \Cref{rem:lb-tight} up to a
+% polynomial factor.
+% \end{remark}
+
+\end{document}
