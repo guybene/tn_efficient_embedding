@@ -1,0 +1,37 @@
+{
+  "dist": "gaussian",
+  "seed": 0,
+  "device": "cpu",
+  "base": {
+    "H": 6,
+    "K": 4
+  },
+  "race_params": [
+    "H",
+    "K"
+  ],
+  "H_list": [
+    4,
+    6,
+    8
+  ],
+  "K_list": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "algos": [
+    "ours",
+    "kron"
+  ],
+  "m_factor": 2,
+  "M": 500,
+  "reps": 10,
+  "chunk_budget": 100000000,
+  "out_root": "results/exp_grid"
+}
