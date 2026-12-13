@@ -69,7 +69,7 @@ CONFIG = {
     "base": {"H": 6, "K": 4},         # the fixed parameter of each sweep
     "race_params": ["H", "K"],
     "H_list": [4, 6, 8],              # grid of H rows of H/2 nodes
-    "K_list": [3, 4, 5, 6, 7, 8, 9, 10],
+    "K_list": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     "algos": ["ours", "kron"],
     "m_factor": 2,              # m = m_factor * nodes at every point
     "M": 500,                   # samples of ours averaged into ONE estimate = one run;
